@@ -298,6 +298,97 @@ two modules. `cliProgramWithEntryPoint` takes `cliProgram`'s arguments; a librar
 that builds a clispec model itself adds the same declaration with
 `entryPointParameter()`, a statement for the `cli:` body.
 
+## The idiomatic program
+
+A program whose command line is declared in its project's build description
+puts the pieces above together: the build description declares the
+executable and its command line, the program imports that description and
+`entrypoints`, and `main:` parses. [Reprobuild](https://github.com/metacraft-labs/reprobuild)'s
+`repro.nim` is such a description. An `executable` there takes a `cli:`
+section in clispec's language, and for each one reprobuild emits an exported
+template `<name>CliDescription(generator, T)`, which expands to
+`generator(T, "<program>", exported = true):` and the section's body.
+
+Reprobuild's `repro-cmake-dyndep-fragment` is written this way. Its root
+`repro.nim` declares, inside its `package reprobuild:` block (lines 649-658
+at commit
+[`2d2a63cff`](https://github.com/metacraft-labs/reprobuild/blob/2d2a63cffe1094c3dd9380e50e4e747c041ba787/repro.nim#L649-L658)):
+
+```nim
+  executable reproCmakeDyndepFragment:
+    name: "repro-cmake-dyndep-fragment"
+    cli:
+      help "Writes the dynamic graph fragment of CMake's module scanner output"
+      flag out is string, required = true, valueName = "fragment",
+        help = "The repro-dynamic-graph-v1 fragment to write"
+      # ... `flag map`, and `pos ddi is seq[string], repeated = true` ...
+```
+
+and the program,
+[`apps/repro-cmake-dyndep-fragment/repro_cmake_dyndep_fragment.nim`](https://github.com/metacraft-labs/reprobuild/blob/2d2a63cffe1094c3dd9380e50e4e747c041ba787/apps/repro-cmake-dyndep-fragment/repro_cmake_dyndep_fragment.nim)
+at the same commit, is in outline:
+
+```nim
+import std/[json, os, strutils, tables]
+import repro_project_dsl/mode
+# ... a static check that repro.nim is compiled in the thin mode ...
+import clispec, entrypoints, entrypoints/[clispec, describe]
+import ../../repro
+from repro_core/paths import extendedPath
+
+reproCmakeDyndepFragmentCliDescription(cliProgramWithEntryPoint, DyndepArgs)
+
+describeProgram(DyndepArgs)
+
+# ... parseCommandLine(), which calls DyndepArgs.load() and prints help or
+# clispec's error block, and the code that writes the fragment ...
+
+main:
+  let args = parseCommandLine()
+  writeFragment(args.out, args.map, args.ddi)
+```
+
+What each piece does:
+
+- `import ../../repro` brings in the build description. Imported with no
+  mode define, it compiles in the thin mode of reprobuild's DSL, which keeps
+  only the `cli:` sections, so the program does not compile the build tool.
+- The template call, with `cliProgramWithEntryPoint` as the generator,
+  generates the configuration type `DyndepArgs`, its parser, help and
+  completion from that section, with the run-time selector declared as an
+  internal parameter ([Describing a program with
+  clispec](#describing-a-program-with-clispec)).
+- `describeProgram(DyndepArgs)` registers the `complete`, `completion`,
+  `help-json` and `config-schema` entries. Reprobuild's package build sees
+  `complete` in the program's entry list and writes the program's shell
+  completion files; each asks `--entrypoint=complete` for candidates and is
+  byte for byte what `--entrypoint=completion <shell>` prints.
+- `main:` is the program itself. `DyndepArgs.load()` with no argument parses
+  the process's arguments; `DyndepArgs.load(entryArgs())` would drop a
+  leading `--entrypoint=main` first.
+
+So the binary carries `main` and the four self-description entries, and
+`--entrypoint=list` names those five. The program has no tests entry; with
+`import entrypoints/tests` and its `testCase`s or `tests:` blocks
+([Tests](#tests)) it would gain one, listed the same way, which is how a
+build tool finds and runs a program's tests.
+
+In a reprobuild checkout, `just build` in its dev shell (`nix develop`)
+builds the program to `build/bin/repro-cmake-dyndep-fragment`. A
+`repro_cmake_dyndep_fragment.nims` beside the program removes the mode define
+the rest of reprobuild's tree compiles with, so every compile of the program
+imports `repro.nim` thin. Then:
+
+```sh
+repro-cmake-dyndep-fragment --out <fragment> --map <map> <ddi>...   # main
+repro-cmake-dyndep-fragment --help
+repro-cmake-dyndep-fragment --entrypoint=list
+repro-cmake-dyndep-fragment --entrypoint=completion bash
+```
+
+Reprobuild's `tests/integration/test_cs_m14_idiomatic_program.nim` compiles
+the program and checks each of these.
+
 ## Sources written for nim-testutils
 
 nim-testutils' `tests:` and `programMain:` (module `testutils/moduletests`) and
