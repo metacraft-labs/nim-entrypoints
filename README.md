@@ -5,16 +5,19 @@ program writes its ordinary entry in a `main:` block; libraries register
 further entries: running the program's tests, describing its command line
 (shell completion, help as JSON, its configuration keys), fuzz targets, and
 whatever else a project wants to run from the same binary or the same source.
-An entry is chosen at compile time, which builds a binary for that entry
-alone, or at run time, by naming it in the first argument. A binary lists the
-entries it carries, so a tool that builds or runs it can discover them without
-running `main`.
+Which entries a binary holds is decided when it is compiled: by default only
+`main`, and a build that names more (`-d:entrypoint=main,tests`) gets a binary
+that chooses among them at run time, by the first argument. Every binary
+describes its entries in a document the compiler writes beside it and in a
+marker embedded in the file, so a tool learns what a binary is without
+running it.
 
 The library follows [nim-chronicles](https://github.com/status-im/nim-chronicles)'
 approach to configuration: compile-time knobs decide which run-time features
 exist, and what a program does not use leaves no code in it. An entry whose
-library the program does not import is not there; a binary built for one entry
-holds none of the others' code; a binary can drop the run-time selector too.
+library the program does not import is not there; an entry the build does not
+name holds no code in the binary, not even its test bodies; and a binary with
+one entry has no run-time selector.
 
 ```nim
 import entrypoints
@@ -28,13 +31,22 @@ main:
 ```
 
 ```sh
-nim c prog.nim
-./prog                          # runs main
-./prog --entrypoint=tests       # runs the tests
-./prog --entrypoint=list        # the entries, as JSON
+nim c prog.nim                       # main alone: no test code in the binary
+./prog                               # runs main
 
-nim c -d:entrypoint=tests prog.nim   # a binary for the tests; main is not in it
+nim c -d:entrypoint=main,tests prog.nim   # main and the tests
+./prog                               # runs main
+./prog --entrypoint=tests            # runs the tests
+./prog --entrypoint=list             # the entries, as JSON
+
+nim c -d:entrypoint=tests prog.nim   # the tests alone; main is not in it
+./prog --list                        # the entry's arguments are bare
+./prog --out=answer.json --run-exact=addition   # the result, for a tool
 ```
+
+A project usually names its entries in its configuration: in `config.nims`,
+`switch("define", "entrypoint=main,tests")` for development builds, and
+nothing for a release.
 
 The library needs only the standard library. Two optional modules,
 `entrypoints/clispec` and `entrypoints/describe`, work with
@@ -45,8 +57,9 @@ are imported only by programs that use it.
 
 | Module                 | Provides                                                                                                             |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `entrypoints`          | `main:`, `entryPoint "<name>":`, `entryArgs()`, `selectedEntry()`, the list, compile-time and run-time selection     |
-| `entrypoints/tests`    | the `tests` entry: `testCase`, `tests:` blocks, list / run all / run one by name                                     |
+| `entrypoints`          | `main:`, `entryPoint "<name>":`, `entryArgs()`, `selectedEntry()`, the answer option, the manifest and the marker |
+| `entrypoints/tests`    | the `tests` entry: `testCase`, `tests:` blocks, list / run all / run one by name, the answer file                    |
+| `entrypoints/marker`   | `readMarker(path)`: a binary's embedded description, read from the file without running it                            |
 | `entrypoints/fuzz`     | `fuzzTarget "<name>":` entries: AFL-style input from a file or standard input, and libFuzzer's exports               |
 | `entrypoints/describe` | `describeProgram(Tool)`: the `complete`, `completion`, `help-json` and `config-schema` entries for a clispec program |
 | `entrypoints/clispec`  | `cliProgramWithEntryPoint`, `entryPointParameter()`: the run-time selector as a clispec internal parameter           |
@@ -78,10 +91,13 @@ main:
 
 - The name matches `[a-z][a-z0-9-]*`. `main` belongs to the `main:` block and
   `list` to the list.
-- `select` says how the entry can be chosen: `compileTime`
-  (`-d:entrypoint=<name>`), `runTime` (the first argument), or both. An entry
-  that needs a binary of its own, as a libFuzzer harness does, is
-  `{compileTime}` only.
+- `select` says how the entry can be chosen: `compileTime` (named in
+  `-d:entrypoint=`), `runTime` (by the selector of a binary with several
+  entries), or both. An entry that needs a binary of its own, as a libFuzzer
+  harness does, is `{compileTime}` only and must be its binary's only entry.
+- `out = true` says the entry writes a machine answer: it writes it to the
+  file the caller names with `--out=<path>` ([The answer
+  option](#the-answer-option)).
 - The body is the body of a `proc (): int`: `result`, `return` or `quit` give
   the process's exit code, 0 by default.
 - `doc` is the line the list shows; `args` describes the entry's arguments
@@ -94,70 +110,126 @@ Entries are registered in the order the compiler sees them, in a compile-time
 table that is not part of the binary. An `entryPoint` written after `main:` is
 a compile-time error that says to move it above.
 
-## Choosing an entry
+## Choosing the entries of a binary
 
-**Compile time.** With no define, every registered entry is compiled in and
-those that allow it can be chosen at run time. `-d:entrypoint=<name>` builds
-for that entry only: every other entry's `entryPoint` expands to nothing (its
-body is not even type-checked, so a library's other entries need not compile
-for this binary's target), `main:`'s body is skipped, and the dispatcher is
-the one call. `-d:entrypoint=main` builds `main` only. An unknown name stops
-the compile and lists the registered ones; an entry that does not allow
-`compileTime` is refused by name.
+**Compile time.** A binary holds the entries its build names, and no code of
+any other: an entry it does not name expands to nothing (its body is not even
+type-checked, so a library's other entries need not compile for this binary's
+target).
 
-`-d:entrypointRuntime=off` removes the run-time selector and the list from a
-binary that carries every entry: it runs `main`, and the code that reads the
-arguments for the selector is not compiled.
+- With no define the binary holds `main` alone: no run-time selector, no
+  `list` entry, no test code.
+- `-d:entrypoint=<name>[,<name>...]` names the entries. `main` runs when no
+  entry is selected if it is in the list; a list without `main` names one
+  entry. `main:`'s body is skipped when `main` is not in the list.
+- `-d:entrypointRuntime=off` is a synonym of `-d:entrypoint=main`.
+- A name no entry has stops the compile and lists the registered ones, and so
+  do an empty name, `list`, a name given twice, a list of several entries
+  without `main`, and an entry whose `select` does not allow how the list
+  uses it.
 
-**Run time.** The selector is the _first_ argument: `--entrypoint=<name>` or
-`--entrypoint <name>`. It is taken before `main` runs, and the rest of the
-arguments belong to the entry (`entryArgs()`). Since only the first argument is
-looked at, the selector cannot collide with a program's own parameters.
+**Run time.** Only a binary with more than one entry has a selector. There it
+is the _first_ argument: `--entrypoint=<name>` or `--entrypoint <name>`. It is
+taken before `main` runs, and the rest of the arguments belong to the entry
+(`entryArgs()`); with no selector `main` runs. Since only the first argument
+is looked at, the selector cannot collide with a program's own parameters. An
+unknown name prints an error naming the binary's entries and exits with code
+64 (`EX_USAGE`).
 
-An unknown name prints an error naming the entries and exits with code 64
-(`EX_USAGE`); an entry the binary has but that cannot be chosen at run time
-says it needs `-d:entrypoint=<name>`. A binary built for one entry accepts
-that entry's name, answers `--entrypoint=list`, and refuses any other.
+A binary with one entry has no selector: its arguments belong to that entry,
+bare. `--entrypoint=tests` given to a binary that holds `main` alone is one of
+`main`'s arguments.
 
 `selectedEntry()` returns the entry the process runs.
 
-## The list
+## The answer option
 
-`--entrypoint=list` prints one JSON document and exits without running
-anything else:
+An entry that writes a machine answer (`out = true`: the `list` entry and the
+tests entry) writes it to the file named by `--out=<path>`. The option comes
+right after the selector in a binary that has one, and first in a binary with
+one entry:
+
+```sh
+prog --entrypoint=tests --out=answer.json --run-exact=addition
+prog-tests --out=answer.json --run-exact=addition     # built -d:entrypoint=tests
+```
+
+- The answer is one JSON document. The runtime writes it whole or not at all:
+  to a temporary file beside the path, renamed onto it.
+- A path that cannot be written is named on standard error, with exit code 70.
+- `--out` anywhere else among such an entry's arguments, the two-word
+  `--out <path>`, and `--out=` with no path exit with code 64: otherwise the
+  option would reach the entry as an ordinary argument (a test framework would
+  read it as a filter) and be ignored.
+- `--out` is not among `entryArgs()`.
+- For every other entry, `main` included, `--out` is the entry's own
+  argument and reaches it unchanged, so a program with an `--out` option of
+  its own keeps it.
+
+Standard output belongs to the program. Without `--out` an entry prints its
+answer there for a person at a terminal, among whatever else the program
+prints; a tool always passes `--out` and never reads standard output.
+
+`answerRequested()`, `answerPath()` and `writeAnswer(path, document)` are for
+an entry of a program's own declared `out = true`.
+
+## The manifest, the marker and the list
+
+Every binary is described by one JSON document, schema `entrypoints/2`:
 
 ```json
 {
-  "schema": "entrypoints/1",
+  "schema": "entrypoints/2",
   "program": "prog",
   "default": "main",
+  "selector": true,
+  "testOnly": false,
+  "answerOption": "--out",
+  "framework": "nim-entrypoints",
   "entries": [
-    {
-      "name": "main",
-      "doc": "run the program",
-      "select": ["compiletime", "runtime"]
-    },
+    { "name": "main", "doc": "run the program" },
     {
       "name": "tests",
       "doc": "run the program's tests",
-      "select": ["compiletime", "runtime"],
       "args": "[--list] [--list-test-cases] [--run=<name>]... [--run-exact=<name>]... [<test framework options>]",
-      "entries": ["addition"]
+      "notes": ["addition"]
     }
   ]
 }
 ```
 
-`default` is the entry that runs with no selector: `main`, or the one a binary
-was built for. `entries` of an entry holds what its library contributed.
+`default` is the entry that runs with no selector; `selector` says whether
+the binary has one; `testOnly` whether its only entry is the tests;
+`answerOption` is the answer option's spelling; `framework` is who answers
+the tests entry. `notes` holds what an entry's library contributed (for the
+tests entry, the test names known at compile time). A reader refuses a
+schema it does not know.
 
-A tool that cannot run the binary (a cross-compiled one) passes
-`-d:entrypointsManifest=<path>` at compile time and the compiler writes the
-same document to `path`, so discovery never needs to execute the program.
+A tool learns a binary's entries without running it, from two places:
+
+- **The manifest.** `-d:entrypointsManifest=<path>` at compile time makes the
+  compiler write the document to `path`, for every binary, whatever its
+  entries.
+- **The marker.** Every binary whose main module has a `main:` embeds the
+  document, without `notes`, in a section of its own: an ELF note in
+  `.note.entrypoints` (`readelf -n` prints it), `__TEXT,__entrypoints` in
+  Mach-O, `.epmark` in PE. The note's descriptor is the magic
+  `nim-entrypoints-marker/1:`, the document and a NUL, so a reader that does
+  not know the object format finds it by scanning the file for the magic.
+  `strip` keeps it; removing the section, or packing the binary, removes it.
+  `entrypoints/marker`'s `readMarker(path)` reads it both ways:
+
+  ```nim
+  import entrypoints/marker
+  let m = readMarker("build/prog")     # m.document: the JSON, "" when none
+  ```
+
+`--entrypoint=list` (a binary with more than one entry) prints the document,
+with the notes, or writes it to `--out=<path>`. It is there for a person.
 
 ## Tests
 
-`import entrypoints/tests` registers the `tests` entry.
+`import entrypoints/tests` provides the `tests` entry.
 
 ```nim
 import entrypoints
@@ -166,8 +238,8 @@ import entrypoints/tests
 testCase "addition":                 # passes when the body returns,
   doAssert 1 + 1 == 2                # fails when it raises
 
-tests:                               # a block of a test framework's tests,
-  suite "strings":                   # run when the program starts
+tests:                               # a block of a test framework's tests
+  suite "strings":
     test "length":
       check "abc".len == 3           # (with unittest2 imported)
 
@@ -175,61 +247,121 @@ main:
   echo "the program"
 ```
 
-- `prog --entrypoint=tests` runs everything; the exit code is 0 only when
-  every selected test passed.
-- `prog --entrypoint=tests --list` prints the test names, one per line, and
-  runs nothing. They are also in the entry's list. A `tests:` block's
+The entry is in a binary when its build names it. A build that does not
+(the default) holds none of it: `testCase` and `tests:` expand to nothing.
+
+- `-d:entrypoint=main,tests`: the program and its tests. The entry's
+  arguments follow the selector, `prog --entrypoint=tests ...`.
+- `-d:entrypoint=tests`: a test-only binary. `main` is not in it, and the
+  entry's arguments are the process's, bare: `prog --list`.
+
+The arguments, written for a test-only binary:
+
+- `prog` runs everything; the exit code is 0 only when every selected test
+  passed.
+- `prog --list` prints the test names, one per line, and runs nothing. They
+  are also the entry's notes in the manifest. A `tests:` block's
   `suite "..."` and `test "..."` calls with literal names are found without
   running it; names under a `when` are listed at run time only.
-- `prog --entrypoint=tests --list-test-cases` prints only the `testCase`
-  names, in the same order and with the same checks: the tests that
-  `-d:entrypointsTest=<name>` (below) can build alone. A build tool that
-  builds one binary per test compares it with `--list` to refuse a `tests:`
-  block's test before it compiles anything.
-- `prog --entrypoint=tests --run=<name>` runs the tests with that name (repeat
-  `--run`; `*` and `?` match, and a test framework's `suite::name` spelling
-  works). Arguments the framework takes itself pass through to it.
-- `prog --entrypoint=tests --run-exact=<name>` runs the test whose name is
-  exactly `<name>` as `--list` printed it, never read as a pattern: a test
-  named `a*b` runs alone, not with `aXb`. This is the form for a build tool
-  that lists a binary's tests and runs each by the name it read. A name that
-  `--list` does not print exits with code 64 and says so, and so does
-  `--run-exact` together with `--run`; `--run-exact` can be repeated. In a
-  `tests:` block, the entry runs each `test "..."` call with a literal name
-  only when its listed name was given, and a `test` call that `--list` does
-  not name (its name is not a literal, or it is written `unittest2.test`)
-  not at all, rather than hand the name to the framework, whose filters are
-  patterns.
+- `prog --list-test-cases` prints only the `testCase` names, in the same order
+  and with the same checks: the tests that `-d:entrypointsTest=<name>` (below)
+  can build alone.
+- `prog --run=<name>` runs the tests with that name (repeat `--run`; `*` and
+  `?` match, and a test framework's `suite::name` spelling works). Arguments
+  the framework takes itself pass through to it.
+- `prog --run-exact=<name>` runs the test whose name is exactly `<name>` as
+  `--list` printed it, never read as a pattern: a test named `a*b` runs
+  alone, not with `aXb`. This is the form for a tool that lists a binary's
+  tests and runs each by the name it read. A name that `--list` does not
+  print exits with code 64 and says so, and so does `--run-exact` together
+  with `--run`; `--run-exact` can be repeated. In a `tests:` block, the entry
+  runs each `test "..."` call with a literal name only when its listed name
+  was given, and a `test` call that `--list` does not name (its name is not a
+  literal, or it is written `unittest2.test`) not at all, rather than hand
+  the name to the framework, whose filters are patterns.
+
+### The answer file
+
+A tool passes `--out=<path>` first (right after `--entrypoint=tests` in a
+binary that also holds `main`) and reads the file; the tests' standard output
+and standard error are theirs, and the tool captures them as it likes.
+
+- `--out=<path> --list` writes the names, in listing order:
+
+  ```json
+  { "schema": "entrypoints-tests-list/1", "selection": "all", "tests": ["addition", "strings::length"] }
+  ```
+
+  `selection` is `"test-cases"` for `--list-test-cases`.
+
+- `--out=<path> --run-exact=<name>` (or `--run=`, or no selection: every test)
+  writes the tests that ran, in the order they ran:
+
+  ```json
+  {
+    "schema": "entrypoints-tests-result/1",
+    "tests": [
+      { "name": "addition", "status": "pass", "durationMs": 3 },
+      { "name": "strings::length", "status": "fail", "durationMs": 5, "message": "..." }
+    ]
+  }
+  ```
+
+  `status` is `pass`, `fail` or `skip`; `durationMs` is the time the test
+  took inside the process; `message` is the failure (for a skip, the reason)
+  when there is one.
+
+The runtime writes the file, never test code, once the answer is complete.
+When a test ends the process with `quit` and exit procedures still run, the
+document is written with that test as `fail`. A tool that finds no document,
+or one it cannot read, or one that does not name the test it ran, has no
+answer, and for a run that is a failure: neither the exit code nor the file
+alone makes a pass.
+
+Without `--out`, a test-only binary is a test program as a person runs it: it
+prints the names, and a line per test as it runs.
+
+A `testCase`'s result is its own. A `tests:` block's listed tests are
+reported as `fail` when the framework marked the process failed while they
+ran, `pass` otherwise; through `compat/testutils/moduletests` unittest2
+reports each test's status (skips included), its duration and its failed
+checks itself.
+
+### Names
+
 - Test names fit on one line. A `testCase` name with a line break stops the
   compile; a framework test with such a name makes `--list` exit with code
-  70, naming it, before it prints anything.
-- `nim c -d:entrypoint=tests prog.nim` builds a binary for the tests alone,
-  with no `main` in it. Its `tests:` blocks stay where they are written (at
-  module scope), so declarations in them are visible to the rest of the
-  module, and run when the process starts.
-- `nim c -d:entrypointsTest=<name> prog.nim` builds a binary for the one
-  `testCase` named `<name>`, as `--list` prints it. Every other `testCase`
-  expands to nothing (its body is not type-checked and its name is not in
-  the binary), and `tests:` blocks leave no code, since a framework runs a
-  block's tests together. The binary lists and runs that one test, and
-  `main` is still in it unless `-d:entrypoint=tests` is given too. A test's
-  binary therefore stays byte-identical when only another test's body
-  changes, as long as its own lines do not move (their numbers are in the
-  binary, for stack traces), so a build tool that keys each test's run on
-  its binary reruns only the edited test. A name that no `testCase` has (a
-  `tests:` block's test included), and a build without the tests entry,
-  stop the compile.
-- In a build that carries `main` as well, a `tests:` block is guarded by the
-  run-time selection and is a block of its own (so an `import` inside it must
-  move out); in a build for another entry it leaves no code and is not
-  type-checked.
-- A framework that reads the process's arguments itself sees the selector as
-  a first argument, and would take it for a test filter that nothing matches,
-  so every test is skipped and the run passes. Give such a framework
-  `entryArgs()` instead, or turn its argument reading off: with `std/unittest`
-  call `disableParamFiltering()` first in the block. unittest2 needs nothing
-  when it is used through `compat/testutils/moduletests` (below), which hands
-  it the entry's arguments.
+  70, naming it, before it prints or writes anything.
+- Two tests with the same listed name stop the compile, naming both places:
+  `testCase` literals and the `suite`/`test` literals of `tests:` blocks, in
+  every module of the program (a `test` under a `when` branch that is not
+  compiled does not count).
+- A program builds tests at run time with `registerTestCase(name, proc)`. A
+  name that repeats one registered before is listed as `<name>#2`, `#3`, and
+  so on, in registration order, skipping a suffixed name another test has.
+
+### Blocks, and one test per binary
+
+- A `tests:` block is a block of its own, run only when the tests entry runs
+  and is not only listing (so an `import` inside it must move out).
+- `nim c -d:entrypoint=tests -d:entrypointsTest=<name> prog.nim` builds a
+  binary for the one `testCase` named `<name>`, as `--list` prints it. Every
+  other `testCase` expands to nothing (its body is not type-checked and its
+  name is not in the binary), and `tests:` blocks leave no code, since a
+  framework runs a block's tests together. The binary lists and runs that one
+  test. A test's binary therefore stays byte-identical when only another
+  test's body changes, as long as its own lines do not move (their numbers
+  are in the binary, for stack traces), so a build tool that keys each test's
+  run on its binary reruns only the edited test. A name that no `testCase`
+  has (a `tests:` block's test included), and a build without the tests
+  entry, stop the compile.
+- A framework that reads the process's arguments itself sees the selector or
+  the answer option as a test filter that nothing matches, so every test is
+  skipped and the run passes. Give such a framework `entryArgs()` instead, or
+  turn its argument reading off: with `std/unittest` call
+  `disableParamFiltering()` first in the block. unittest2 needs nothing when
+  it is used through `compat/testutils/moduletests` (below), which hands it
+  the entry's arguments.
 
 ## Fuzz targets
 
@@ -246,7 +378,10 @@ main:
   runTheProgram()
 ```
 
-The target is the entry `fuzz-parser`. At run time it reads its input from the
+The target is the entry `fuzz-parser`, in a binary whose build names it:
+`-d:entrypoint=fuzz-parser` (the target alone; `prog [<file>]`) or
+`-d:entrypoint=main,fuzz-parser` (`prog --entrypoint=fuzz-parser [<file>]`).
+Run, it reads its input from the
 file named by its first argument, or from standard input, and runs the body
 once on it; an exception the body does not handle is reported and aborts the
 process, so a fuzzer sees a crash. Build with
@@ -280,7 +415,8 @@ main:
 ```
 
 `describeProgram` registers entries a package build or an installer can call
-on the binary it just built, with the same flags:
+on the binary it just built, with the same flags. Name them in the build,
+beside `main`: `-d:entrypoint=main,complete,completion,help-json,config-schema`.
 
 | Entry                         | Prints                                                                                |
 | ----------------------------- | ------------------------------------------------------------------------------------- |
@@ -359,19 +495,23 @@ What each piece does:
   internal parameter ([Describing a program with
   clispec](#describing-a-program-with-clispec)).
 - `describeProgram(DyndepArgs)` registers the `complete`, `completion`,
-  `help-json` and `config-schema` entries. Reprobuild's package build sees
-  `complete` in the program's entry list and writes the program's shell
-  completion files; each asks `--entrypoint=complete` for candidates and is
-  byte for byte what `--entrypoint=completion <shell>` prints.
+  `help-json` and `config-schema` entries, which a build that names them
+  compiles in. A package build that sees `complete` among the program's
+  entries writes the program's shell completion files; each asks
+  `--entrypoint=complete` for candidates and is byte for byte what
+  `--entrypoint=completion <shell>` prints.
 - `main:` is the program itself. `DyndepArgs.load()` with no argument parses
   the process's arguments; `DyndepArgs.load(entryArgs())` would drop a
   leading `--entrypoint=main` first.
 
-So the binary carries `main` and the four self-description entries, and
-`--entrypoint=list` names those five. The program has no tests entry; with
+Built with `-d:entrypoint=main,complete,completion,help-json,config-schema`,
+the binary holds `main` and the four self-description entries, and its
+manifest, its marker and `--entrypoint=list` name those five; built with no
+define, it holds `main` alone. The program has no tests entry; with
 `import entrypoints/tests` and its `testCase`s or `tests:` blocks
-([Tests](#tests)) it would gain one, listed the same way, which is how a
-build tool finds and runs a program's tests.
+([Tests](#tests)) and `tests` in the build's list it would gain one,
+described the same way, which is how a build tool finds and runs a program's
+tests without running the program to ask.
 
 In a reprobuild checkout, `just build` in its dev shell (`nix develop`)
 builds the program to `build/bin/repro-cmake-dyndep-fragment`. A
@@ -387,7 +527,14 @@ repro-cmake-dyndep-fragment --entrypoint=completion bash
 ```
 
 Reprobuild's `tests/integration/test_cs_m14_idiomatic_program.nim` compiles
-the program and checks each of these.
+the program and checks each of these. At that commit reprobuild builds
+against an earlier version of this library, in which a binary held every
+registered entry unless its build said otherwise; with this version the
+program's build names its entries,
+`-d:entrypoint=main,complete,completion,help-json,config-schema`, for the
+commands above to reach them. The program's own `--out` option is `main`'s,
+so it is unaffected by the answer option, which only the `list` and `tests`
+entries take.
 
 ## Sources written for nim-testutils
 
@@ -406,16 +553,23 @@ includes `nimble.paths`.) Nothing in nim-testutils is forked; without the
 directory on the path, nothing differs.
 
 - `tests:` is the tests entry's block with unittest2 imported for it, as in
-  nim-testutils. `-d:testutils_test_build`, which nim-testutils' runner
-  passes, is read as `-d:entrypoint=tests`: the tests run when the program
-  starts and `main` is not in the binary.
+  nim-testutils. A build with no define holds `main` alone and the blocks
+  leave no code, as with nim-testutils.
+- `-d:testutils_test_build`, which nim-testutils' runner passes, is read as
+  `-d:entrypoint=tests`: the blocks stay at module scope and run when the
+  program starts, `main` is not in the binary, and the arguments are
+  unittest2's own, as the runner passes them. Such a binary writes no answer
+  file: given `--out` first, it exits with 64 and names the define.
 - `programMain:` defines `proc main` and registers it as the program's `main:`.
-- Built to carry everything, the same binary also runs its tests with
-  `--entrypoint=tests`, lists them with `--list`, runs one with
-  `--run=<suite>::<test>`, and lists its entries. In such a build a `tests:`
-  body is compiled in and guarded, where nim-testutils compiles it away.
-  Import `entrypoints` (or the compat module) before `unittest2`, so that the
-  selector argument is not read by unittest2 as a test filter.
+- Built with the tests entry named (`-d:entrypoint=tests`, or
+  `-d:entrypoint=main,tests` with the program), the binary lists its tests
+  with `--list`, runs one with `--run=<suite>::<test>` or `--run-exact=`,
+  writes the answer file, and, with `main`, runs them under
+  `--entrypoint=tests`. unittest2 reports each test's status, duration and
+  failed checks to the answer file. Import `entrypoints` (or the compat
+  module) before `unittest2`, so that the selector and the answer option are
+  not read by unittest2 as test filters; the first block notices when they
+  are, and stops with an error that says how to fix the order.
 - `testutils/fuzzing`: `init:` and `test:` with `payload`, as before: input
   from standard input or a file (AFL), or libFuzzer's exports under
   `-d:llvmFuzzer --noMain`. The WinAFL export `AFLmain` is not provided.

@@ -4,8 +4,9 @@
 ## lists a binary's tests and then runs each by the name it read.
 ##
 ## Two fixtures (`tests/fixtures/exact/`) are compiled with the real Nim and
-## run, each built for every entry and for the tests alone
-## (`-d:entrypoint=tests`):
+## run, each built with `main` and the tests (`-d:entrypoint=main,tests`,
+## where the arguments follow `--entrypoint=tests`) and for the tests alone
+## (`-d:entrypoint=tests`, where they are bare):
 ##
 ## * `cases.nim`: `testCase`s named `a*b`, `aXb`, `a?c` and `abc`, where
 ##   `a*b` and `a?c` are also patterns that match the others.
@@ -27,8 +28,8 @@
 ## * An unknown exact name exits 64 and names the problem and the tests, and
 ##   runs nothing: a name that is not listed, and a pattern that `--run`
 ##   would accept. `--run-exact` together with `--run` exits 64 too.
-## * The list document (`entrypoints/1`) names `--run-exact` in the tests
-##   entry's `args`, and its `entries` are the names `--list` prints.
+## * The list document (`entrypoints/2`) names `--run-exact` in the tests
+##   entry's `args`, and its `notes` are the names `--list` prints.
 ## * One-line names: a `testCase` whose name holds a line break stops the
 ##   compile, in a build that carries the tests and in one that drops them;
 ##   a framework test with such a name makes `--list` exit 70 and print
@@ -85,14 +86,16 @@ proc ranMarkers(r: RunResult; markers: openArray[string]): seq[string] =
       result.add(m)
 
 proc casesBinaries(): seq[(string, seq[string])] =
-  ## The cases fixture built for every entry and for the tests alone, with the
-  ## arguments that select the tests entry in each.
-  @[(build("ex_cases", "cases.nim", false), @["--entrypoint=tests"]),
+  ## The cases fixture built with main and the tests and for the tests alone,
+  ## with the arguments that select the tests entry in each.
+  @[(build("ex_cases", "cases.nim", false, "-d:entrypoint=main,tests"),
+      @["--entrypoint=tests"]),
     (build("ex_cases_tests", "cases.nim", false, "-d:entrypoint=tests"),
       newSeq[string]())]
 
 proc blocksBinaries(): seq[(string, seq[string])] =
-  @[(build("ex_blocks", "blocks.nim", true), @["--entrypoint=tests"]),
+  @[(build("ex_blocks", "blocks.nim", true, "-d:entrypoint=main,tests"),
+      @["--entrypoint=tests"]),
     (build("ex_blocks_tests", "blocks.nim", true, "-d:entrypoint=tests"),
       newSeq[string]())]
 
@@ -107,13 +110,12 @@ suite "test_cs_m14_tests_entry_exact_run":
     let blocksList = run(blocks[0][0], "--entrypoint=tests", "--list")
     check blocksList.code == 0
     check blocksList.output == blockNames.join("\n") & "\n"
-    # A binary built for the tests alone runs its `tests:` blocks when it
-    # starts, before the entry reads `--list` (they stay at module scope), so
-    # the names follow the framework's output (which does not end its last
-    # line): they end standard output.
+    # A binary built for the tests alone lists without running its `tests:`
+    # blocks (they are guarded, as in a binary that also holds main), so the
+    # names are all of standard output.
     let early = run(blocks[1][0], "--list")
     check early.code == 0
-    check early.output.endsWith(blockNames.join("\n") & "\n")
+    check early.output == blockNames.join("\n") & "\n"
     let list = parseJson(run(binaryOf("ex_cases"), "--entrypoint=list").output)
     var testsEntry: JsonNode
     for e in list["entries"]:
@@ -123,7 +125,7 @@ suite "test_cs_m14_tests_entry_exact_run":
     check "--run-exact=<name>" in testsEntry["args"].getStr
     check "--run=<name>" in testsEntry["args"].getStr
     var listed: seq[string]
-    for n in testsEntry["entries"]:
+    for n in testsEntry["notes"]:
       listed.add(n.getStr)
     check listed == @caseNames
 
@@ -205,7 +207,8 @@ suite "test_cs_m14_tests_entry_exact_run":
   test "a testCase name with a line break stops the compile":
     for (name, flags) in [("ex_multiline", newSeq[string]()),
                           ("ex_multiline_tests", @["-d:entrypoint=tests"]),
-                          ("ex_multiline_main", @["-d:entrypoint=main"])]:
+                          ("ex_multiline_both",
+                            @["-d:entrypoint=main,tests"])]:
       let r = compileProgram(fixtures / "multiline_case.nim", name, flags,
         [repoDir / "src"])
       checkpoint(r.output & r.errors)
@@ -215,7 +218,7 @@ suite "test_cs_m14_tests_entry_exact_run":
 
   test "a framework test name with a line break makes --list exit 70":
     let exe = build("ex_blocks_multiline", "blocks.nim", true,
-      "-d:fixtureMultiline")
+      "-d:entrypoint=main,tests", "-d:fixtureMultiline")
     let listed = run(exe, "--entrypoint=tests", "--list")
     check listed.code == 70
     check listed.output == ""

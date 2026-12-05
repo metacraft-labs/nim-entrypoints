@@ -26,12 +26,16 @@
 ##   main:
 ##     discard Tool.load(entryArgs())
 ##
+## The entries are in a binary when its build names them, with ``main``:
+## ``-d:entrypoint=main,complete,completion,help-json,config-schema`` (or the
+## ones it needs). A build that names none holds ``main`` alone.
+##
 ## ``tool --entrypoint=completion zsh`` prints a zsh script that asks
 ## ``tool --entrypoint=complete zsh <words>`` for candidates, so the script
 ## matches the binary it was generated from and the program's own command line
 ## needs no ``completion`` word or ``__complete`` handling of its own. The
-## entries are internal: they appear in no help screen, only in the list
-## (``--entrypoint=list``).
+## entries are internal: they appear in no help screen, only in the binary's
+## description (its manifest, its marker and ``--entrypoint=list``).
 ##
 ## The ``config-schema`` document, schema name ``entrypoints-config/1``:
 ## ``{"schema":"entrypoints-config/1","program":"tool","configSchema":"<the

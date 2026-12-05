@@ -43,7 +43,7 @@ alias fmt := format
 src-paths := "--path:src"
 nim-flags := "--skipParentCfg --skipUserCfg --hints:off"
 nimcache := ".nimcache"
-tests := "test_cs_m13_entry_selection test_cs_m13_testutils_compatible test_cs_m14_tests_entry_exact_run test_cs_m14_tests_entry_one_test_build test_suite_lists_agree"
+tests := "test_cs_m13_entry_selection test_cs_m13_testutils_compatible test_cs_m14_tests_entry_exact_run test_cs_m14_tests_entry_one_test_build test_cs_m14_r12_answer_file test_cs_m14_r12_duplicate_names test_cs_m14_r12_entry_choice test_suite_lists_agree"
 
 # Compile every test module without running it.
 build:
@@ -81,7 +81,7 @@ lint:
       exit 1
     fi
     clispec="--path:${ENTRYPOINTS_CLISPEC_PATH}"
-    library="src/entrypoints.nim src/entrypoints/tests.nim src/entrypoints/fuzz.nim src/entrypoints/clispec.nim src/entrypoints/describe.nim compat/testutils/moduletests.nim compat/testutils/fuzzing.nim"
+    library="src/entrypoints.nim src/entrypoints/tests.nim src/entrypoints/fuzz.nim src/entrypoints/marker.nim src/entrypoints/clispec.nim src/entrypoints/describe.nim compat/testutils/moduletests.nim compat/testutils/fuzzing.nim"
     n=0
     for m in $library; do
       n=$((n + 1))
@@ -94,9 +94,12 @@ lint:
         tests/${t}.nim 2>&1 | tee -a test-logs/lint.log
     done
     # The fixtures are compiled by the tests, but check them here too: they
-    # are what the tests run.
+    # are what the tests run. Checked with every entry that can share a
+    # binary, so the entries' bodies are type-checked too: a build that names
+    # no entry holds main alone and skips them.
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/fixture_selection_check {{src-paths}} \
-      ${clispec} tests/fixtures/selection/fixture.nim 2>&1 | tee -a test-logs/lint.log
+      ${clispec} -d:entrypoint=main,tests,complete,completion,help-json,config-schema,fuzz-len \
+      tests/fixtures/selection/fixture.nim 2>&1 | tee -a test-logs/lint.log
     # The cross-OS check (see the header). `nim check` exits non-zero on an
     # error, and `pipefail` carries that through `tee`.
     if [[ -z "${ENTRYPOINTS_EXTRA_NIM:-}" ]]; then

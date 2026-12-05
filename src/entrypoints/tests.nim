@@ -1,5 +1,5 @@
 ## entrypoints/tests: the ``tests`` entry. List the program's tests, run all
-## of them, or run some by name.
+## of them, or run some by name, and write the answer to a file a tool names.
 ##
 ## .. code-block:: nim
 ##   import entrypoints
@@ -16,28 +16,84 @@
 ##   main:
 ##     echo "the program"
 ##
-## * ``prog --entrypoint=tests`` runs every test; the exit code is 0 only when
-##   every selected test passed.
-## * ``prog --entrypoint=tests --list`` prints the test names, one per line,
-##   without running any (also in the entry's list, see ``entrypoints``).
-## * ``prog --entrypoint=tests --list-test-cases`` prints only the names of
-##   the ``testCase`` tests, in the same order: the tests a
-##   ``-d:entrypointsTest=<name>`` build (below) can be made for. A build
-##   tool that builds one binary per test compares it with ``--list`` to
-##   refuse a ``tests:`` block's test before it compiles anything.
-## * ``prog --entrypoint=tests --run=<name>`` runs the tests with that name
-##   (``--run`` can be repeated; the ``suite::name`` spelling and ``*``
-##   patterns select a framework's tests).
-## * ``prog --entrypoint=tests --run-exact=<name>`` runs the test whose name
-##   is exactly ``<name>``, as ``--list`` printed it, and never reads it as a
-##   pattern: a name that contains ``*`` or ``?`` selects that test alone.
-##   This is the form for a build tool that hands listed names back. A name
-##   that ``--list`` does not print is refused with exit code 64
+## The entry is in a binary when its build names it: ``-d:entrypoint=main,tests``
+## (the program and its tests; the entry's arguments follow the selector
+## ``--entrypoint=tests``) or ``-d:entrypoint=tests`` (a test-only binary: the
+## tests alone, and the entry's arguments are the process's, bare). A build
+## that does not name it (the default) holds no code of it: ``testCase`` and
+## ``tests:`` expand to nothing. The forms below are written for a test-only
+## binary; in a binary that also holds ``main``, put ``--entrypoint=tests``
+## first.
+##
+## * ``prog`` runs every test; the exit code is 0 only when every selected
+##   test passed.
+## * ``prog --list`` prints the test names, one per line, without running
+##   any (also in the entry's notes, see ``entrypoints``).
+## * ``prog --list-test-cases`` prints only the names of the ``testCase``
+##   tests, in the same order: the tests a ``-d:entrypointsTest=<name>``
+##   build (below) can be made for.
+## * ``prog --run=<name>`` runs the tests with that name (``--run`` can be
+##   repeated; the ``suite::name`` spelling and ``*`` patterns select a
+##   framework's tests).
+## * ``prog --run-exact=<name>`` runs the test whose name is exactly
+##   ``<name>``, as ``--list`` printed it, and never reads it as a pattern: a
+##   name that contains ``*`` or ``?`` selects that test alone. A name that
+##   ``--list`` does not print is refused with exit code 64
 ##   (``usageExitCode``), as is ``--run-exact`` together with ``--run``.
 ##   ``--run-exact`` can be repeated.
-## * ``nim c -d:entrypoint=tests prog.nim`` builds a binary for the tests
-##   alone: ``main`` is not in it, and the process runs the tests when it
-##   starts.
+##
+## The answer file
+## ===============
+##
+## A tool does not read standard output, which belongs to the tests. It
+## names a file with ``--out=<path>``, the first argument of a test-only
+## binary (``prog --out=<path> --run-exact=<name>``) or the one right after
+## the selector (``prog --entrypoint=tests --out=<path> --list``), and the
+## entry writes one JSON document there:
+##
+## * ``--list`` and ``--list-test-cases`` write the names in listing order:
+##   ``{"schema":"entrypoints-tests-list/1","selection":"all",
+##   "tests":["math::add","loose"]}``; ``selection`` is ``"test-cases"`` for
+##   ``--list-test-cases``.
+## * A run (``--run-exact``, ``--run``, or every test) writes the tests that
+##   ran, in the order they ran:
+##   ``{"schema":"entrypoints-tests-result/1","tests":[{"name":"math::add",
+##   "status":"pass","durationMs":3},{"name":"math::mul","status":"fail",
+##   "durationMs":5,"message":"..."}]}``. ``status`` is ``pass``, ``fail`` or
+##   ``skip``; ``durationMs`` is the time the test took inside the process;
+##   ``message`` is the failure (or the reason for a skip) when there is one.
+##
+## The runtime writes the document, never test code. It is written once,
+## when the answer is complete: a temporary file beside ``<path>`` renamed
+## onto it, so ``<path>`` holds a whole document or nothing. When a test ends
+## the process (``quit``) and exit procedures still run, the document is
+## written with that test as ``fail``. A path that cannot be written is named
+## on standard error and the process exits with 70. ``--out`` anywhere else
+## among the entry's arguments, or with no path, exits with 64. A caller that
+## finds no document (or one it cannot read) has no answer: for a run, the
+## test failed.
+##
+## Without ``--out`` the entry prints for a person: the names one per line,
+## and a line per test as it runs, among whatever the tests print.
+##
+## Test names
+## ==========
+##
+## Test names fit on one line, so that ``--list`` can print one per line. A
+## ``testCase`` name with a line break (``\n`` or ``\r``) stops the compile.
+## A ``tests:`` block's names are its framework's, and the compile does not
+## refuse them; ``--list`` refuses to list a name with a line break instead,
+## naming it on standard error and exiting with code 70
+## (``unlistableNameExitCode``) before it prints or writes any name.
+##
+## Two tests with the same listed name stop the compile, naming both places:
+## the ``testCase`` literals and the ``suite "..."`` / ``test "..."`` literals
+## of ``tests:`` blocks, of every module of the program (a ``test`` under a
+## ``when`` branch that is not compiled is not counted). A name known only at
+## run time (``registerTestCase`` called with a name the program builds) that
+## repeats one already registered is listed with a numeric suffix: the first
+## keeps the name, the next is ``<name>#2``, then ``#3``, skipping a suffixed
+## name another test already has.
 ##
 ## One test, one binary
 ## =====================
@@ -52,72 +108,94 @@
 ## run on the bytes of its binary therefore reruns only the test that was
 ## edited.
 ##
-## * The binary is otherwise the program as built without the define:
-##   ``--entrypoint=tests --list`` prints the one name, ``--run-exact=<name>``
-##   and ``--entrypoint=tests`` run that test, and ``main`` is still there
-##   (combine with ``-d:entrypoint=tests`` for a binary of that test alone).
+## * The build must hold the tests entry (``-d:entrypoint=tests`` or
+##   ``-d:entrypoint=main,tests``); the binary lists and runs that one test.
 ## * ``tests:`` blocks leave no code in such a build. Their tests belong to a
 ##   framework that runs them all from one block, so they cannot be built one
 ##   by one; a name that only a ``tests:`` block declares is refused like an
 ##   unknown one. ``--list-test-cases`` names the tests that can be.
 ## * The compile stops when no ``testCase`` has the name (the message names
-##   the define), when the build carries no tests entry
-##   (``-d:entrypoint=<another entry>`` or ``-d:entrypointRuntime=off``), and
-##   when the name is empty or holds a line break.
+##   the define), when the build holds no tests entry, and when the name is
+##   empty or holds a line break.
 ##
-## Test names fit on one line, so that ``--list`` can print one per line. A
-## ``testCase`` name with a line break (``\n`` or ``\r``) stops the compile.
-## A ``tests:`` block's names are its framework's, and the compile does not
-## refuse them; ``--list`` refuses to list a name with a line break instead,
-## naming it on standard error and exiting with code 70
-## (``unlistableNameExitCode``) before it prints any name.
+## ``tests:`` blocks
+## =================
 ##
 ## A test written ``testCase "name": body`` passes when its body returns and
-## fails when it raises. A ``tests:`` block is opaque: its body is Nim code
-## that runs at start-up, as a test framework such as unittest2 expects, and
-## the framework reports and sets the exit code. The arguments the framework
-## itself takes (``--output-level``, ``--xml``, ...) pass through. A block's
-## tests are listed from its ``suite "..."`` and ``test "..."`` calls with
-## literal names. Under ``--run-exact`` those calls are the tests that can
-## run: each one runs only when its listed name was given, and a ``test``
-## call the listing does not name (its name is not a literal, or the call is
-## qualified, ``unittest2.test``) does not run at all. The framework is not
-## handed the exact names as filters, because a framework's filters are
-## patterns.
+## fails when it raises. A ``tests:`` block is a test framework's code (such
+## as unittest2's): the framework runs its tests and reports them. The
+## arguments the framework itself takes (``--output-level``, ``--xml``, ...)
+## pass through. A block's tests are listed from its ``suite "..."`` and
+## ``test "..."`` calls with literal names. Under ``--run-exact`` those calls
+## are the tests that can run: each one runs only when its listed name was
+## given, and a ``test`` call the listing does not name (its name is not a
+## literal, or the call is qualified, ``unittest2.test``) does not run at
+## all. The framework is not handed the exact names as filters, because a
+## framework's filters are patterns. In the answer file a listed block test's
+## status is ``fail`` when the framework marked the process failed while it
+## ran; a framework adapter (``compat/testutils/moduletests`` for unittest2)
+## reports skips, failure messages and the framework's own durations
+## (``reportTestsThroughFramework``).
 ##
-## A framework that reads the process's arguments itself sees the selector as
-## a first argument and takes it for a test filter that nothing matches, so
-## every test is skipped and the run passes. Give it ``entryArgs()`` or turn
-## its argument reading off (``disableParamFiltering()`` for ``std/unittest``).
+## A block is a block of its own, guarded by a run-time check that the tests
+## entry runs and is not only listing, so listing runs none of them (an
+## ``import`` inside a block has to move out). Only a build made by
+## nim-testutils' runner (``-d:testutils_test_build`` with no
+## ``-d:entrypoint``) keeps the blocks where they are written, at module
+## scope, where they run when the process starts, as nim-testutils expects;
+## such a binary reads its arguments as nim-testutils' runner passes them and
+## refuses ``--out`` as a first argument with 64, naming the define.
+##
+## A framework that reads the process's arguments itself sees the selector
+## (or the answer option) as a test filter that nothing matches, so every
+## test is skipped and the run passes. Give it ``entryArgs()`` or turn its
+## argument reading off (``disableParamFiltering()`` for ``std/unittest``).
 ## ``compat/testutils/moduletests`` does this for unittest2.
-##
-## How a ``tests:`` block is placed depends on the build. With
-## ``-d:entrypoint=tests`` its body stays where it is written, at module scope,
-## so declarations in it are visible to the rest of the module. In a build that
-## carries ``main`` as well, the body is guarded by a run-time check that
-## ``--entrypoint=tests`` was given, and is a block of its own. In every
-## other build (``-d:entrypoint=<another entry>``, or
-## ``-d:entrypointRuntime=off``) it leaves no code, and it is not even
-## type-checked.
 
-import std/[macros, strutils]
+import std/[exitprocs, macros, monotimes, strutils, times]
 import ../entrypoints
 
 type TestCase = object
   name: string
   run: proc () {.closure.}
 
+type TestOutcome* = object
+  ## One test's line of the result document.
+  name*: string
+  status*: string
+    ## ``pass``, ``fail`` or ``skip``.
+  durationMs*: int64
+  message*: string
+
+type NotedBlockTest = object
+  listed, suite, test: string
+
 var
   testCases: seq[TestCase]
   announced: seq[string]
   opaqueBlocks: int
+  outcomes: seq[TestOutcome]
+    ## The results of a run whose answer is written to a file, in the order
+    ## the tests ended.
+  answerWritten: bool
+  exitHookInstalled: bool
+  frameworkReports: bool
+    ## A framework adapter reports the results of ``tests:`` blocks and
+    ## says when its run ended (``reportTestsThroughFramework``).
+  currentTest: string
+    ## The test running now, when the answer goes to a file: the test that
+    ## ended the process if it ends before the answer is written.
+  currentStart: MonoTime
+  savedProgramResult: int
+  notedBlockTests: seq[NotedBlockTest]
 
 const testsMode* =
-  # How test blocks are placed in this build: 0 not at all, 1 in place
-  # (``-d:entrypoint=tests``), 2 guarded by the run-time selection.
-  if compileSelected == "tests": 1
-  elif compileSelected == "" and runtimeEnabled: 2
-  else: 0
+  # How test blocks are placed in this build: 0 not at all (the build does
+  # not hold the tests entry), 1 in place (a build nim-testutils' runner
+  # made), 2 guarded by the run-time check that the tests entry runs.
+  if not entryEnabled("tests"): 0
+  elif testutilsTestBuild: 1
+  else: 2
 
 const
   entrypointsTestDefine {.strdefine: "entrypointsTest".} = ""
@@ -139,14 +217,34 @@ const
 when testSelected.len > 0:
   when testsMode == 0:
     {.error: "-d:entrypointsTest=" & testSelected & " builds the binary " &
-      "for one test, but this build carries no tests entry (it is built " &
-      "for another entry, or with -d:entrypointRuntime=off)".}
+      "for one test, but this build holds no tests entry; name it: " &
+      "-d:entrypoint=tests (or -d:entrypoint=main,tests)".}
   when '\n' in testSelected or '\r' in testSelected:
     {.error: "-d:entrypointsTest: a test name holds no line break".}
 
+when testsMode == 1:
+  from std/os import commandLineParams
+  # A build nim-testutils' runner made: its blocks run at start-up, before
+  # any entry could read an answer option, so there is no machine mode.
+  # Refuse it before a block runs (this module starts before the modules
+  # that import it).
+  block refuseAnswerOption:
+    let argv = commandLineParams()
+    if argv.len > 0 and (argv[0] == answerOption or
+        argv[0].startsWith(answerOption & "=")):
+      stderr.writeLine(entryProgramName() & ": " & answerOption & ": this " &
+        "binary was built with -d:testutils_test_build, whose tests: " &
+        "blocks run when the process starts, so it writes no answer file; " &
+        "build it with -d:entrypoint=tests to list and run its tests " &
+        "through " & answerOption & "=<path>")
+      # Not `quit`: no framework's exit procedure (a summary of tests that
+      # did not run) follows a usage error.
+      exitImmediately(usageExitCode)
+
 proc testsSelected*(): bool =
-  ## Whether this process was asked to run the tests: always in a
-  ## ``-d:entrypoint=tests`` build, else when ``--entrypoint=tests`` was given.
+  ## Whether this process was asked to run the tests: always in a binary
+  ## whose only entry is the tests, else when ``--entrypoint=tests`` was
+  ## given.
   selectedEntry() == "tests"
 
 const unlistableNameExitCode* = 70
@@ -218,18 +316,186 @@ proc listingOnly*(): bool =
   ## ``--list-test-cases``).
   testsArgs().list
 
+proc answeredRun*(): bool =
+  ## Whether this process runs tests and writes their results to the file
+  ## ``--out`` names.
+  when testsMode == 2:
+    testsSelected() and answerRequested() and not listingOnly()
+  else:
+    false
+
 proc announceBlock*() =
   ## Called when a ``tests:`` block starts up: its tests are not known to
   ## the entry (a framework runs them), so ``--run`` cannot reject a name.
   inc opaqueBlocks
 
+var answerOptionChecked: bool
+
+proc blockRunStarts*() =
+  ## Called when a ``tests:`` block is about to run its tests: refuses a
+  ## misplaced answer option (64) before any test runs, as the dispatcher
+  ## does before the entry runs.
+  if not answerOptionChecked:
+    answerOptionChecked = true
+    checkAnswerOption(entryCall())
+
+proc uniqueTestName(name: string): string =
+  ## ``name``, or ``name#<n>`` with the lowest ``n`` from 2 that no test
+  ## registered before has: the listed name of a test whose name is known
+  ## only at run time.
+  if name notin announced:
+    return name
+  var n = 2
+  while (name & "#" & $n) in announced:
+    inc n
+  name & "#" & $n
+
 proc announceTest*(name: string) =
   ## Records the name of a test a ``tests:`` block contains, for ``--list``.
-  announced.add(name)
+  announced.add(uniqueTestName(name))
 
 proc registerTestCase*(name: string; run: proc () {.closure.}) =
-  announced.add(name)
-  testCases.add(TestCase(name: name, run: run))
+  ## Registers a test that passes when ``run`` returns and fails when it
+  ## raises. ``testCase`` calls it; a program calls it itself for tests it
+  ## builds at run time (from data, in a loop). A name that repeats one
+  ## registered before is listed as ``<name>#2``, ``<name>#3``, ... in
+  ## registration order.
+  let listed = uniqueTestName(name)
+  announced.add(listed)
+  testCases.add(TestCase(name: listed, run: run))
+
+# ---------------------------------------------------------------------------
+# The answer file.
+# ---------------------------------------------------------------------------
+
+proc listDocument(names: seq[string]; testCasesOnly: bool): string =
+  var items: seq[string]
+  for n in names:
+    items.add(jsonQuote(n))
+  "{\"schema\":\"entrypoints-tests-list/1\",\"selection\":" &
+    jsonQuote(if testCasesOnly: "test-cases" else: "all") &
+    ",\"tests\":[" & items.join(",") & "]}"
+
+proc resultDocument(): string =
+  var items: seq[string]
+  for o in outcomes:
+    var item = "{\"name\":" & jsonQuote(o.name) & ",\"status\":" &
+      jsonQuote(o.status) & ",\"durationMs\":" & $o.durationMs
+    if o.message.len > 0:
+      item.add(",\"message\":" & jsonQuote(o.message))
+    item.add("}")
+    items.add(item)
+  "{\"schema\":\"entrypoints-tests-result/1\",\"tests\":[" &
+    items.join(",") & "]}"
+
+proc writeResults() =
+  ## Writes the result document, once.
+  if answerWritten:
+    return
+  answerWritten = true
+  writeAnswer(answerPath(), resultDocument())
+
+proc recordOutcome*(name, status: string; durationMs: int64;
+                    message = "") =
+  ## Adds a test's result to the answer of a run whose answer goes to a
+  ## file. ``status`` is ``pass``, ``fail`` or ``skip``. For a framework
+  ## adapter; ``testCase`` tests and listed ``tests:`` block tests are
+  ## recorded by the entry.
+  outcomes.add(TestOutcome(name: name, status: status,
+    durationMs: durationMs, message: message))
+
+proc elapsedMs(since: MonoTime): int64 =
+  (getMonoTime() - since).inMilliseconds
+
+proc answerAtExit() =
+  ## The exit procedure of a run whose answer goes to a file. A test that
+  ## ended the process is its last result, as ``fail``.
+  if answerWritten:
+    return
+  if currentTest.len > 0:
+    recordOutcome(currentTest, "fail", elapsedMs(currentStart),
+      "the test ended the process before it finished")
+    currentTest = ""
+    writeResults()
+  elif not frameworkReports:
+    writeResults()
+
+proc installAnswerExit() =
+  if not exitHookInstalled:
+    exitHookInstalled = true
+    onEntryExit(answerAtExit)
+
+proc reportTestsThroughFramework*() =
+  ## Called by a framework adapter before its ``tests:`` blocks run: the
+  ## framework reports each test's result (``frameworkTestEnded``) and says
+  ## when its run is over (``frameworkRunEnded``), which may be after the
+  ## entry returns (unittest2 can run its tests from an exit procedure). The
+  ## entry then writes the answer when the framework's run ends.
+  if answeredRun():
+    frameworkReports = true
+    installAnswerExit()
+
+proc frameworkTestEnded*(suite, test, status: string; durationMs: int64;
+                         message = "") =
+  ## A framework adapter's report of a test's result: ``suite`` and
+  ## ``test`` as the framework names them (a test outside a suite may carry
+  ## the framework's own suite name). Recorded under the test's listed name;
+  ## a test the listing does not name (its name is not a literal) is not.
+  if not frameworkReports:
+    return
+  currentTest = ""
+  for n in notedBlockTests:
+    if n.test == test and n.suite == suite:
+      recordOutcome(n.listed, status, durationMs, message)
+      return
+  for n in notedBlockTests:
+    if n.test == test and n.suite.len == 0:
+      recordOutcome(n.listed, status, durationMs, message)
+      return
+
+proc frameworkRunEnded*() =
+  ## A framework adapter's report that its run is over: the answer is
+  ## written now.
+  if frameworkReports and answeredRun():
+    writeResults()
+
+proc blockTestBegin*(listed, suite, test: string) =
+  ## Called before a listed ``tests:`` block test runs (the call that runs
+  ## it, for a framework that runs a test where it is written).
+  if not answeredRun():
+    return
+  installAnswerExit()
+  notedBlockTests.add(NotedBlockTest(listed: listed, suite: suite,
+    test: test))
+  # The test that ended the process, if it does (for a framework that runs
+  # its tests later, this brackets only the call that schedules it).
+  currentTest = listed
+  currentStart = getMonoTime()
+  if frameworkReports:
+    return
+  # A failing test of std/unittest or unittest2 sets the program's exit
+  # code: start from 0 to see this test's.
+  savedProgramResult = getProgramResult()
+  setProgramResult(0)
+
+proc blockTestEnd*() =
+  ## Called after a listed ``tests:`` block test ran: without a framework
+  ## adapter, the test failed when it set the program's exit code.
+  if not answeredRun() or currentTest.len == 0:
+    return
+  if frameworkReports:
+    # The adapter reports the result (`frameworkTestEnded`).
+    currentTest = ""
+    return
+  let failed = getProgramResult() != 0
+  recordOutcome(currentTest, if failed: "fail" else: "pass",
+    elapsedMs(currentStart))
+  currentTest = ""
+  setProgramResult(max(savedProgramResult, getProgramResult()))
+
+# ---------------------------------------------------------------------------
+# The entry.
+# ---------------------------------------------------------------------------
 
 proc globMatch(pattern, s: string): bool =
   ## ``*`` and ``?`` patterns, the whole of ``s``.
@@ -257,7 +523,9 @@ proc runTests*(): int =
   ## The tests entry: ``--list``, or run the registered test cases (every
   ## one, or those ``--run`` or ``--run-exact`` names). The tests of
   ## ``tests:`` blocks ran when the process started and the framework sets
-  ## their exit code.
+  ## their exit code. With ``--out=<path>`` the list or the results go to
+  ## that file.
+  let call = entryCall()
   let a = testsArgs()
   if a.list:
     # `--list-test-cases`: the names a `-d:entrypointsTest=<name>` build can
@@ -279,8 +547,11 @@ proc runTests*(): int =
           " cannot be listed: it holds a line break, and --list prints " &
           "one name per line; rename the test")
         exitImmediately(unlistableNameExitCode)
-    for n in names:
-      stdout.writeLine(n)
+    if call.answerGiven:
+      writeAnswer(call.answerPath, listDocument(names, a.testCasesOnly))
+    else:
+      for n in names:
+        stdout.writeLine(n)
     exitImmediately(0)
   if a.exact.len > 0:
     # An exact name is checked against the list before any test case runs.
@@ -300,6 +571,9 @@ proc runTests*(): int =
           "pattern, and must be one that --list prints); the tests are: " &
           announced.join(", "))
         exitImmediately(usageExitCode)
+  let answered = answeredRun()
+  if answered:
+    installAnswerExit()
   var failed = 0
   var ran = 0
   for t in testCases:
@@ -312,50 +586,105 @@ proc runTests*(): int =
     if not wanted:
       continue
     inc ran
+    currentTest = t.name
+    currentStart = getMonoTime()
     try:
       t.run()
+      currentTest = ""
+      if answered:
+        recordOutcome(t.name, "pass", elapsedMs(currentStart))
       stdout.writeLine("[OK] " & t.name)
     except CatchableError, Defect:
+      currentTest = ""
       inc failed
+      if answered:
+        recordOutcome(t.name, "fail", elapsedMs(currentStart),
+          getCurrentExceptionMsg())
       stdout.writeLine("[FAILED] " & t.name & ": " &
         getCurrentExceptionMsg())
   if a.run.len > 0 and ran == 0 and opaqueBlocks == 0:
     stderr.writeLine("tests: no test is named " & a.run.join(", ") &
       "; the tests are: " & announced.join(", "))
+    if answered:
+      # A usage error has no answer: end here, before the exit procedure
+      # (`answerAtExit`) would write an empty result document, and before
+      # a return from `main` destroys the globals it reads.
+      exitImmediately(usageExitCode)
     return usageExitCode
   if testCases.len > 0:
     stdout.writeLine($(ran - failed) & " of " & $ran & " tests passed")
+  if answered:
+    var anyFailed = false
+    for o in outcomes:
+      if o.status == "fail":
+        anyFailed = true
+    if not frameworkReports:
+      writeResults()
+    else:
+      # The framework reports from an exit procedure (unittest2's run ends
+      # there), and the answer is written when it does
+      # (`frameworkRunEnded`). End the process here, through `quit`: a
+      # return from `main` would destroy the module globals that hold the
+      # results before the exit procedures run.
+      quit(if anyFailed or failed > 0: 1 else: 0)
+    if anyFailed:
+      return 1
   if failed > 0: 1 else: 0
 
-when testsMode != 0:
+when testsMode == 2:
+  entryPoint "tests", doc = "run the program's tests",
+             args = "[--list] [--list-test-cases] [--run=<name>]... " &
+               "[--run-exact=<name>]... [<test framework options>]",
+             out = true:
+    result = runTests()
+elif testsMode == 1:
   entryPoint "tests", doc = "run the program's tests",
              args = "[--list] [--list-test-cases] [--run=<name>]... " &
                "[--run-exact=<name>]... [<test framework options>]":
     result = runTests()
-  when testSelected.len > 0:
-    # Only the end of the compilation (`main:`) knows that no module
-    # declared the test.
-    static:
-      expectEntryNote("tests", testSelected, "entrypoints/tests: " &
-        "-d:entrypointsTest=" & testSelected & ": no testCase is named " &
-        "exactly " & testSelected.escape & ". The define names one " &
-        "testCase as --list prints it; a test of a tests: block cannot be " &
-        "built alone, because its framework runs the whole block")
+when testsMode != 0 and testSelected.len > 0:
+  # Only the end of the compilation (`main:`) knows that no module
+  # declared the test.
+  static:
+    expectEntryNote("tests", testSelected, "entrypoints/tests: " &
+      "-d:entrypointsTest=" & testSelected & ": no testCase is named " &
+      "exactly " & testSelected.escape & ". The define names one " &
+      "testCase as --list prints it; a test of a tests: block cannot be " &
+      "built alone, because its framework runs the whole block")
 
 # ---------------------------------------------------------------------------
 # Declaring tests.
 # ---------------------------------------------------------------------------
 
+var literalTestNames {.compileTime.}: seq[tuple[name, where: string]]
+  ## Every test name the program writes as a literal, with where.
+
+proc whereOf(n: NimNode): string {.compileTime.} =
+  let info = n.lineInfoObj
+  info.filename & "(" & $info.line & ")"
+
+proc claimTestName*(name, where: string) {.compileTime.} =
+  ## Records the literal test name ``name``, declared at ``where``; a second
+  ## test with the same listed name stops the compile, naming both places.
+  for x in literalTestNames:
+    if x.name == name:
+      error("tests: two tests are named " & name.escape & ": declared at " &
+        x.where & " and at " & where & ". A listed name selects exactly " &
+        "one test, so rename one of them")
+  literalTestNames.add((name, where))
+
 macro testCase*(name: static string; body: untyped): untyped =
   ## A test: passes when ``body`` returns, fails when it raises. ``name``
   ## must fit on one line (no ``\n`` or ``\r``), in every build, so that
-  ## ``--list`` can print it.
-  ## In a ``-d:entrypointsTest=<other name>`` build it leaves no code.
+  ## ``--list`` can print it, and must be no other test's name.
+  ## In a build without the tests entry, or a
+  ## ``-d:entrypointsTest=<other name>`` build, it leaves no code.
   if not name.isOneLine:
     error("testCase " & name.escape & ": a test name must fit on one line " &
       "(no line break), because --list prints one name per line")
   result = newEmptyNode()
   when testsMode != 0:
+    claimTestName(name, whereOf(body))
     if testSelected.len > 0 and name != testSelected:
       # A binary for another test: this one's body is neither type-checked
       # nor compiled, and its name is not in the binary, so an edit of it
@@ -412,7 +741,9 @@ proc announceCode(n: NimNode; suite: string): NimNode {.compileTime.} =
   ## Code that announces the tests of a block's body when the program starts:
   ## the same walk as ``collectNames``, but a ``when`` statement is kept with
   ## its conditions, so the compiler decides which of its tests exist in this
-  ## build.
+  ## build. Each listed name is also claimed at compile time
+  ## (``claimTestName``), in the same branch, so a ``test`` in a branch that
+  ## is not compiled is not counted.
   result = newStmtList()
   if n.kind in {nnkCall, nnkCommand} and n.len >= 2 and n[0].kind == nnkIdent and
       n[1].kind in {nnkStrLit..nnkTripleStrLit}:
@@ -423,6 +754,8 @@ proc announceCode(n: NimNode; suite: string): NimNode {.compileTime.} =
   if n.isTestCall:
     let name = listedTestName(n, suite)
     if name.len > 0:
+      result.add(nnkStaticStmt.newTree(newStmtList(newCall(
+        bindSym"claimTestName", newLit(name), newLit(whereOf(n))))))
       result.add(newCall(bindSym"announceTest", newLit(name)))
     return
   if n.kind == nnkWhenStmt:
@@ -441,16 +774,22 @@ proc announceCode(n: NimNode; suite: string): NimNode {.compileTime.} =
 proc exactGuardCode(n: NimNode; suite: string): NimNode {.compileTime.} =
   ## ``n`` with every test call (``isTestCall``) guarded for
   ## ``--run-exact``. A call the listing names runs when that name, spelled
-  ## as ``listedTestName`` spells it, is selected (``exactTestWanted``); any
-  ## other (a name that is not a literal, a qualified ``unittest2.test``)
-  ## runs only without ``--run-exact`` (``unlistedTestWanted``). Like the
-  ## run-time listing (``announceCode``), the walk goes under ``when``,
-  ## ``if`` and ``case``, so that no test escapes the guard.
+  ## as ``listedTestName`` spells it, is selected (``exactTestWanted``), and
+  ## is bracketed by ``blockTestBegin`` / ``blockTestEnd`` for the answer
+  ## file; any other (a name that is not a literal, a qualified
+  ## ``unittest2.test``) runs only without ``--run-exact``
+  ## (``unlistedTestWanted``). Like the run-time listing (``announceCode``),
+  ## the walk goes under ``when``, ``if`` and ``case``, so that no test
+  ## escapes the guard.
   if n.isTestCall:
     let name = listedTestName(n, suite)
     if name.len > 0:
       return newTree(nnkIfStmt, newTree(nnkElifBranch,
-        newCall(bindSym"exactTestWanted", newLit(name)), n))
+        newCall(bindSym"exactTestWanted", newLit(name)), newStmtList(
+          newCall(bindSym"blockTestBegin", newLit(name), newLit(suite),
+            newLit(n[1].strVal)),
+          n,
+          newCall(bindSym"blockTestEnd"))))
     return newTree(nnkIfStmt, newTree(nnkElifBranch,
       newCall(bindSym"unlistedTestWanted"), n))
   if n.kind in {nnkCall, nnkCommand} and n.len >= 2 and n[0].kind == nnkIdent and
@@ -496,7 +835,8 @@ proc testBlockCode*(body: NimNode; where: NimNode;
           newTree(nnkInfix, ident"and", newCall(bindSym"testsSelected"),
             newTree(nnkPrefix, ident"not", newCall(bindSym"listingOnly"))),
           newTree(nnkBlockStmt, newEmptyNode(),
-            newStmtList(prelude, guarded)))))
+            newStmtList(newCall(bindSym"blockRunStarts"), prelude,
+              guarded)))))
 
 macro tests*(body: untyped): untyped =
   ## A block of a framework's tests; see the module documentation.

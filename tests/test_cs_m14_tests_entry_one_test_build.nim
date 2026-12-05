@@ -12,7 +12,8 @@
 ##
 ## * `--list-test-cases` prints the `testCase` names alone (not the `tests:`
 ##   block's), and runs nothing.
-## * A binary built for one test lists that name alone, runs that test alone
+## * A binary built for one test (with `main` and the tests,
+##   `-d:entrypoint=main,tests`) lists that name alone, runs that test alone
 ##   (with `--entrypoint=tests` and with `--run-exact=<name>`), refuses
 ##   another name with 64, names only that test in its entry list, and holds
 ##   no marker of another test or of the `tests:` block; `main` is still in
@@ -25,8 +26,9 @@
 ##   compile does not stop a build for `alpha`. Control: the build of every
 ##   test fails on it.
 ## * The compile stops, naming the problem, for a name no `testCase` has, for
-##   the name of a `tests:` block test, for a build that carries no tests
-##   entry (`-d:entrypoint=main`, `-d:entrypointRuntime=off`), and for a bare
+##   the name of a `tests:` block test, for a build that holds no tests
+##   entry (no define, `-d:entrypoint=main`, `-d:entrypointRuntime=off`), and
+##   for a bare
 ##   `-d:entrypointsTest`, an empty `-d:entrypointsTest=` and a name with a
 ##   line break.
 ##
@@ -49,8 +51,18 @@ const
   gammaLine = "  echo \"ONETESTMARKER gamma\""
   gammaBroken = "  let notAnInt: int = \"ONETESTMARKER gamma\""
 
+const both = "-d:entrypoint=main,tests"
+  ## The builds below hold main and the tests unless they say otherwise.
+
 proc build(name, source: string; flags: varargs[string]): RunResult =
-  result = compileProgram(source, name, @flags, [repoDir / "src"])
+  var all = @flags
+  var named = false
+  for f in all:
+    if f.startsWith("-d:entrypoint=") or f.startsWith("-d:entrypointRuntime"):
+      named = true
+  if not named:
+    all.add(both)
+  result = compileProgram(source, name, all, [repoDir / "src"])
   checkpoint("nim c " & @flags.join(" ") & " " & source & " -> " &
     $result.code & "\n" & result.output & result.errors)
 
@@ -94,7 +106,7 @@ proc testsEntryNotes(exe: string): seq[string] =
   let list = parseJson(run(exe, "--entrypoint=list").output)
   for e in list["entries"]:
     if e["name"].getStr == "tests":
-      for n in e["entries"]:
+      for n in e["notes"]:
         result.add(n.getStr)
 
 suite "test_cs_m14_tests_entry_one_test_build":
@@ -198,7 +210,12 @@ suite "test_cs_m14_tests_entry_one_test_build":
     for flag in ["-d:entrypoint=main", "-d:entrypointRuntime=off"]:
       let r = build("one_refused", fixture, flag, "-d:entrypointsTest=alpha")
       check r.code != 0
-      check "carries no tests entry" in r.output & r.errors
+      check "holds no tests entry" in r.output & r.errors
+    # and no define at all: the binary holds main alone
+    let plain = compileProgram(fixture, "one_refused",
+      ["-d:entrypointsTest=alpha"], [repoDir / "src"])
+    check plain.code != 0
+    check "holds no tests entry" in plain.output & plain.errors
     # A bare define, and one with an empty value, which would otherwise
     # read as no define at all and build every test.
     for flag in ["-d:entrypointsTest", "-d:entrypointsTest="]:

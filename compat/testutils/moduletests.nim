@@ -14,15 +14,20 @@
 ##   with unittest2 imported for it, as nim-testutils does. A build with
 ##   ``-d:testutils_test_build`` (what nim-testutils' runner passes) is read as
 ##   ``-d:entrypoint=tests``: the body runs when the program starts and the
-##   program's ``main`` is not in the binary.
+##   program's ``main`` is not in the binary. A build with neither holds
+##   ``main`` alone, and the body leaves no code, as with nim-testutils.
 ## * ``programMain: body`` defines ``proc main`` and registers it as the
 ##   program's ``main:`` entry; it is called when the module is the main module
-##   and the binary is built for ``main`` or for every entry.
+##   and the binary holds ``main``.
 ##
-## What differs from nim-testutils: in a build that carries ``main``, a
-## ``tests:`` body is not type-checked and compiled away; it is compiled in and
-## runs when the program is started with ``--entrypoint=tests``. unittest2's
+## What nim-entrypoints adds: a build that names the tests entry
+## (``-d:entrypoint=tests``, or ``-d:entrypoint=main,tests`` with the program)
+## lists its tests, runs them by exact name and writes the answer file
+## (``--out=<path>``) through the entry, and in the second case runs them when
+## the program is started with ``--entrypoint=tests``. unittest2's
 ## own option and filter arguments, and ``--run=<name>``, are handed on to it.
+## For the answer file, unittest2 reports each test's status, duration and
+## failure through an output formatter this module adds.
 ## ``--run-exact=<name>`` is not: unittest2's filters are patterns, so the
 ## entry guards the block's ``test`` calls itself (``entrypoints/tests``).
 ## Import this module (or ``entrypoints``) before ``unittest2``, so that the
@@ -34,8 +39,12 @@
 {.used.}
 {.define: unittest2DisableParamFiltering.}
 
-import std/[macros, strutils]
-from ../../src/entrypoints import entryMain, compileSelected, usageExitCode
+import std/[macros, strutils, times]
+# After the define above, so unittest2 is compiled with it. (A module that
+# imports unittest2 before this one gets it without; see `probeFailed`.)
+import unittest2
+from ../../src/entrypoints import entryMain, multiEntry, usageExitCode,
+  answerRequested
 import ../../src/entrypoints/tests as entrypointsTests
 
 var unittestPrepared = false
@@ -47,16 +56,15 @@ proc takeFirstPrepare*(): bool =
 
 proc probeWanted*(): bool =
   ## Whether a probe of unittest2's argument filtering is called for: the
-  ## tests were chosen at run time and no filter was given, so that a
-  ## filter left over from the selector would silently skip every test.
-  when compileSelected == "":
-    result = testsSelected() and not listingOnly()
-    if result:
-      for a in frameworkArgs():
-        if not a.startsWith("-"):
-          return false
-  else:
-    result = false
+  ## tests run, an argument that is not unittest2's was given (the selector,
+  ## or the answer option), and no filter was given, so that unittest2
+  ## reading the arguments itself would silently skip every test.
+  result = testsSelected() and not listingOnly() and
+    (multiEntry or answerRequested())
+  if result:
+    for a in frameworkArgs():
+      if not a.startsWith("-"):
+        return false
 
 proc probeFailed*() {.noreturn.} =
   stderr.writeLine("tests: unittest2 skipped a test that nothing filters " &
@@ -65,6 +73,50 @@ proc probeFailed*() {.noreturn.} =
     "entrypoints) before unittest2, or build with " &
     "-d:unittest2DisableParamFiltering")
   quit(usageExitCode)
+
+type AnswerFormatter = ref object of OutputFormatter
+  ## Reports unittest2's results to the tests entry, for the answer file
+  ## (``--out=<path>``): each test's status, duration and failure, and the
+  ## end of unittest2's run, which may come from an exit procedure.
+  failure: seq[string]
+
+method testStarted*(f: AnswerFormatter; testName: string) {.gcsafe.} =
+  f.failure = @[]
+
+method failureOccurred*(f: AnswerFormatter; checkpoints: seq[string];
+                        stackTrace: string) {.gcsafe.} =
+  for c in checkpoints:
+    f.failure.add(c)
+  if stackTrace.len > 0:
+    f.failure.add(stackTrace)
+
+method testEnded*(f: AnswerFormatter; testResult: TestResult) {.gcsafe.} =
+  let status =
+    case testResult.status
+    of TestStatus.OK: "pass"
+    of TestStatus.FAILED: "fail"
+    of TestStatus.SKIPPED: "skip"
+  {.cast(gcsafe).}:
+    try:
+      frameworkTestEnded(testResult.suiteName, testResult.testName, status,
+        testResult.duration.inMilliseconds, f.failure.join("\n").strip())
+    except Exception:
+      discard
+  f.failure = @[]
+
+method testRunEnded*(f: AnswerFormatter) {.gcsafe.} =
+  {.cast(gcsafe).}:
+    try:
+      frameworkRunEnded()
+    except Exception:
+      discard
+
+proc reportToEntry*() =
+  ## When the tests' results go to an answer file, has unittest2 report
+  ## them to the entry.
+  if answeredRun():
+    reportTestsThroughFramework()
+    unittest2.addOutputFormatter(AnswerFormatter())
 
 macro tests*(body: untyped): untyped =
   ## A block of unittest2 tests; see the module documentation.
@@ -76,6 +128,7 @@ macro tests*(body: untyped): untyped =
   let wanted = bindSym"probeWanted"
   let failed = bindSym"probeFailed"
   let args = bindSym"frameworkArgs"
+  let report = bindSym"reportToEntry"
   # The probe runs, silently, a test that no sensible filter excludes. It
   # only runs where unittest2 runs its tests as it meets them (the default).
   let probe =
@@ -96,6 +149,7 @@ macro tests*(body: untyped): untyped =
       unittest2.resetOutputFormatters()
       `probe`
       unittest2.parseParameters(`args`())
+      `report`()
   # The set-up is the block's prelude: its probe is a test, and it must run
   # under ``--run-exact`` too, where the block's own tests are guarded.
   let code = testBlockCode(body, body, prepare)

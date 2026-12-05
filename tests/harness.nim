@@ -2,7 +2,7 @@
 ## dependencies are, compiling a fixture with the Nim that runs the test, and
 ## running a program with a deadline. Nothing here mocks anything.
 
-import std/[algorithm, os, osproc, streams, strtabs, strutils]
+import std/[algorithm, json, os, osproc, streams, strtabs, strutils]
 
 const
   testsDir* = currentSourcePath().parentDir()
@@ -142,3 +142,58 @@ proc normalizeTimings*(s: string): string =
         continue
     result.add(s[i])
     inc i
+
+# ---------------------------------------------------------------------------
+# The answer file (`--out=<path>`), and what a caller concludes from it.
+# ---------------------------------------------------------------------------
+
+proc answerFile*(name: string): string =
+  ## A path for an answer file that does not exist yet, in a directory the
+  ## test owns (the caller's side of the protocol: one new path per process).
+  let dir = scratchRoot / "answers"
+  createDir(dir)
+  result = dir / (name & ".json")
+  if fileExists(result):
+    removeFile(result)
+
+proc readAnswer*(path: string): string =
+  ## The answer file's text, or "" when there is none.
+  if fileExists(path): readFile(path) else: ""
+
+type Verdict* = enum
+  ## What a runner concludes about one test it ran alone in a process.
+  vPassed = "passed"
+  vSkipped = "skipped"
+  vFailed = "failed"
+  vErrored = "errored"
+    ## A usage error (64) or an unwritable answer path (70): not a test
+    ## result.
+  vCrashed = "crashed"
+
+proc testVerdict*(code: int; answer, name: string): Verdict =
+  ## The caller's table: the exit code and the result document together
+  ## decide; neither alone makes a pass. A missing, empty, unparsable or
+  ## unknown-schema document, or one that does not name the test, is no
+  ## answer, and no answer is a failure. (The runner that keeps this table
+  ## lives outside this library; it is restated here so the tests can show
+  ## that what the entry writes leads to the right conclusion.)
+  if code == 64 or code == 70:
+    return vErrored
+  if code != 0 and code != 1:
+    return vCrashed
+  var status = ""
+  if answer.len > 0:
+    try:
+      let doc = parseJson(answer)
+      if doc{"schema"}.getStr == "entrypoints-tests-result/1":
+        for t in doc["tests"]:
+          if t["name"].getStr == name:
+            status = t["status"].getStr
+    except CatchableError:
+      status = ""
+  if code == 1:
+    return vFailed
+  case status
+  of "pass": vPassed
+  of "skip": vSkipped
+  else: vFailed

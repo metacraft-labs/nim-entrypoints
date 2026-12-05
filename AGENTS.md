@@ -2,9 +2,10 @@
 
 A Nim library for alternative entry points into a program's main module. The
 program writes its entry in a `main:` block, libraries register more with
-`entryPoint "<name>":`, and an entry is selected at compile time
-(`-d:entrypoint=<name>`) or at run time (`--entrypoint=<name>` as the first
-argument). `README.md` describes the whole library; read it first. The
+`entryPoint "<name>":`, and a binary holds the entries its build names
+(`-d:entrypoint=<name>[,<name>...]`; `main` alone by default). Only a binary
+with several entries has the run-time selector (`--entrypoint=<name>` as the
+first argument); a binary with one takes that entry's arguments bare. `README.md` describes the whole library; read it first. The
 library depends on nothing but the standard library. clispec
 (`metacraft-labs/nim-cli-spec`) is an optional dependency of two modules.
 
@@ -25,17 +26,24 @@ library depends on nothing but the standard library. clispec
 
 ## Layout
 
-- `src/entrypoints.nim`: the main module. The compile-time registry
+- `src/entrypoints.nim`: the main module. The entry list
+  (`enabledEntries`, `multiEntry`, `onlyEntry`), the compile-time registry
   (`registerEntry`, `addEntryNote`, `setEntryProc`), `entryPoint`, `main:`
-  (closes the registry, emits the dispatcher, writes the list and the
-  `-d:entrypointsManifest` file), the run-time selector (`parseSelector`,
-  `entryArgs`, `selectedEntry`, `entryPrelude`) and the list JSON
-  (schema `entrypoints/1`).
+  (closes the registry, emits the dispatcher, writes the
+  `-d:entrypointsManifest` file and embeds the protocol marker), the
+  run-time selector (`parseSelector`, `entryArgs`, `selectedEntry`,
+  `entryPrelude`), the answer option (`entryCall`, `checkAnswerOption`,
+  `writeAnswer`) and the binary's document (schema `entrypoints/2`).
+- `src/entrypoints/marker.nim`: the protocol marker's layout and a reader
+  (`readMarker`: the ELF note, else a scan for the magic).
 - `src/entrypoints/tests.nim`: the `tests` entry: `testCase`, `tests:` blocks
-  (placed in place, guarded, or dropped depending on the build) and the run
-  of `--list` / `--list-test-cases` / `--run=<name>` / `--run-exact=<name>`
-  (the exact form a build tool uses; a `tests:` block's `test` calls are
-  guarded for it), and
+  (guarded, in place under `-d:testutils_test_build`, or dropped depending
+  on the build) and the run of `--list` / `--list-test-cases` /
+  `--run=<name>` / `--run-exact=<name>` (the exact form a build tool uses; a
+  `tests:` block's `test` calls are guarded for it), the answer file
+  (`--out=<path>`: `entrypoints-tests-list/1`,
+  `entrypoints-tests-result/1`), duplicate names (a compile error for
+  literals, `#<n>` at run time), and
   `-d:entrypointsTest=<name>`, the build for one `testCase` (`testSelected`;
   the others and every `tests:` block expand to nothing, and `main:` refuses
   an unknown name through `expectEntryNote`).
@@ -52,9 +60,10 @@ library depends on nothing but the standard library. clispec
 - `tests/harness.nim`: where the dependencies are, compiling a fixture with the
   compiler that runs the test, running a program with a deadline.
 - `tests/test_cs_m13_entry_selection.nim` (fixture
-  `tests/fixtures/selection/fixture.nim`): selection at compile time and run
-  time, the list and manifest, no code of unselected entries (marker strings
-  absent from binaries), the selector in no help screen, negative controls.
+  `tests/fixtures/selection/fixture.nim`): a clispec program built with
+  every run-time entry and for each entry alone, the list and manifest, no
+  code of unselected entries (marker strings absent from binaries), the
+  selector in no help screen, negative controls.
 - `tests/test_cs_m13_testutils_compatible.nim` (fixtures in
   `tests/fixtures/testutils/`): real nim-testutils sources built with and
   without `compat` on the path and compared.
@@ -69,6 +78,19 @@ library depends on nothing but the standard library. clispec
   binaries byte-identical; the other bodies are not type-checked; unknown,
   empty and multi-line names and builds without the tests entry are
   refused.
+- `tests/test_cs_m14_r12_entry_choice.nim` (fixture
+  `tests/fixtures/choice/program.nim`): `main` alone by default (marker
+  strings and procedure names absent), the entry list and its refusals,
+  the selector only with several entries, the manifest and the marker (read
+  from the file; after `strip`; by scan; absent when the section is
+  removed).
+- `tests/test_cs_m14_r12_answer_file.nim` (fixtures in
+  `tests/fixtures/answer/`): `--out` and the three documents, bare
+  arguments of a test-only binary, `--out` passing through to `main`, the
+  refusals (64, 70), and what a caller concludes (`testVerdict` in
+  `tests/harness.nim`): no document or `fail` is never a pass.
+- `tests/test_cs_m14_r12_duplicate_names.nim`: literal duplicates stop the
+  compile; run-time duplicates get `#<n>`.
 - `tests/test_suite_lists_agree.nim` keeps the three lists of test modules
   equal: the Justfile's `tests`, the nimble `test` task and `repro.nim`'s
   `entrypointsTests`. A new test module goes into all three lists.
@@ -80,8 +102,8 @@ library depends on nothing but the standard library. clispec
   specifications or private repositories, and do not name machines.
 - **A feature that is not used leaves no code.** An entry that is not selected
   expands to nothing (its body is not even type-checked); a knob that is off
-  is not compiled. Keep it so: gate code with `when` on `compileSelected`,
-  `runtimeEnabled` and the entry's `select`, and test it with a marker string
+  is not compiled. Keep it so: gate code with `when` on `entryEnabled`,
+  `multiEntry` and `onlyEntry`, and test it with a marker string
   that must be absent from the binary (see the shrink test).
 - **A compile-time procedure called with constants is folded by the
   compiler.** The registry is read by `{.compileTime.}` procedures; one called
@@ -91,10 +113,15 @@ library depends on nothing but the standard library. clispec
   checked against nim-testutils' own sources and unittest2, by comparing
   builds with and without them; do not replace that with a copy of their
   behaviour.
-- **The list is a contract.** Within `entrypoints/1` keys are only added,
-  never renamed or removed; anything else is a new schema name. The same for
-  `entrypoints-config/1`.
-- **The exit code of an unusable entry selection is 64** (`usageExitCode`).
+- **The documents are contracts.** Within `entrypoints/2`,
+  `entrypoints-tests-list/1`, `entrypoints-tests-result/1` and
+  `entrypoints-config/1` keys are only added, never renamed or removed;
+  anything else is a new schema name. The marker's layout
+  (`entrypoints/marker`) is one too.
+- **The exit code of an unusable entry selection, or a misplaced answer
+  option, is 64** (`usageExitCode`); an unwritable answer file is 70
+  (`answerWriteExitCode`). Standard output belongs to the program: a machine
+  answer goes to the `--out` file, never only to standard output.
 - **Tests kill only what they started.** A test that runs a process stops it
   by the pid it got when it started it, never by name or pattern (`pkill`,
   `killall`), and every run has a deadline (`runProgram`).

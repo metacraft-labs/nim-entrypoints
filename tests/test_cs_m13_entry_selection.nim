@@ -2,10 +2,13 @@
 ## self-description and fuzz entries (`tests/fixtures/selection/fixture.nim`)
 ## is compiled with the real Nim and run, many ways.
 ##
-## * With no define it runs `main`; its list names every entry.
-## * Every entry runs when named at run time (`--entrypoint=<name>`, and the
-##   two-word `--entrypoint <name>`), and when the binary is built for it
-##   (`-d:entrypoint=<name>`), each time doing its own work: the tests list,
+## * With no define it holds and runs `main` alone. Built with every entry
+##   that can be selected at run time named (`-d:entrypoint=main,tests,...`),
+##   its list names them.
+## * Every entry runs when named at run time in that binary
+##   (`--entrypoint=<name>`, and the two-word `--entrypoint <name>`), and
+##   when the binary is built for it alone (`-d:entrypoint=<name>`, the
+##   arguments then bare), each time doing its own work: the tests list,
 ##   run all, run one by name and fail the process when a test fails; the
 ##   self-description entries print a completion answer, a script, the help
 ##   JSON and the configuration keys; the fuzz entry reads its input from
@@ -15,19 +18,21 @@
 ##   listed as internal by the machine-readable help, and still works when
 ##   given anywhere but first: it fills the configuration field.
 ## * A binary built for one entry holds no code of the others: marker strings
-##   that only the other entries print are absent from the binary, and
-##   `-d:entrypointRuntime=off` removes the selector and the list.
+##   that only the other entries print are absent from the binary, and its
+##   protocol marker names that entry alone. `-d:entrypointRuntime=off`
+##   builds `main` alone, without the selector.
 ## * Negative controls: an unknown entry (at run time and at compile time)
-##   fails with an error naming the entries that exist, an entry that needs
-##   its own binary refuses to run at run time and says what to build, a
-##   failing test makes the tests entry fail, and the selector is not taken
-##   when it is not the first argument.
+##   fails with an error naming the entries that exist, an entry the binary
+##   was not built with is unknown at run time, a failing test makes the
+##   tests entry fail, and the selector is not taken when it is not the first
+##   argument.
 ##
 ## Nothing is mocked: the compiler and the fixture binaries run for real.
 
 import std/[json, os, sets, strutils, unittest]
 
 import harness
+import ../src/entrypoints/marker
 
 const
   fixture = testsDir / "fixtures" / "selection" / "fixture.nim"
@@ -37,6 +42,8 @@ const
     ## tests library first, then the describe entries, then the fixture's own).
   runtimeEntries = ["tests", "complete", "completion", "help-json",
     "config-schema", "fuzz-len"]
+    ## The entries a binary that holds several can select among: all but
+    ## the one that needs a binary of its own.
   allEntries = ["main", "tests", "complete", "completion", "help-json",
     "config-schema", "fuzz-len", "compile-only"]
 
@@ -52,7 +59,14 @@ proc build(name: string; flags: varargs[string]): string =
     built.incl(name)
   binaryOf(name)
 
-proc defaultBinary(): string = build("fx_default")
+proc defaultBinary(): string =
+  ## The fixture as built with no define: `main` alone.
+  build("fx_default")
+
+proc allBinary(): string =
+  ## The fixture with `main` and every entry that can be selected at run
+  ## time.
+  build("fx_all", "-d:entrypoint=main," & runtimeEntries.join(","))
 
 proc compileTimeBinary(entry: string): string =
   build("fx_ct_" & entry, "-d:entrypoint=" & entry)
@@ -67,6 +81,13 @@ proc runWith(exe: string; args: seq[string]; input = "";
 proc run(exe: string; args: varargs[string]): RunResult =
   runWith(exe, @args)
 
+proc markerEntries(exe: string): seq[string] =
+  ## The entries the binary's protocol marker names (read from the file).
+  let m = readMarker(exe)
+  require m.document.len > 0
+  for e in parseJson(m.document)["entries"]:
+    result.add(e["name"].getStr)
+
 proc listOf(exe: string): JsonNode =
   let r = run(exe, "--entrypoint=list")
   require r.code == 0
@@ -78,7 +99,7 @@ proc entryNamesIn(list: JsonNode): seq[string] =
 
 suite "test_cs_m13_entry_selection":
 
-  test "with no define the program runs main":
+  test "with no define the program holds and runs main alone":
     let r = run(defaultBinary())
     check r.code == 0
     check r.output == "MAINMARKER verbose=false selector=[]\n"
@@ -88,33 +109,38 @@ suite "test_cs_m13_entry_selection":
     # main's arguments are the program's own, parsed by its clispec description
     let r2 = run(defaultBinary(), "--verbose", "run", "x")
     check r2.output == "MAINMARKER verbose=true selector=[]\n"
+    # there is no selector: the word reaches main's command line, where the
+    # clispec description takes it as its internal parameter
+    let r3 = run(defaultBinary(), "--entrypoint=tests")
+    check r3.output == "MAINMARKER verbose=false selector=[tests]\n"
+    check markerEntries(defaultBinary()) == @["main"]
+    for marker in ["TESTMARKER", "FUZZMARKER", "COMPILEONLYMARKER",
+                   "entrypoints-config/1"]:
+      check not binaryHolds("fx_default", marker)
 
-  test "the list names every entry, main first, with how each is selected":
-    let list = listOf(defaultBinary())
-    check list["schema"].getStr == "entrypoints/1"
+  test "the list names every entry of the binary, main first":
+    let list = listOf(allBinary())
+    check list["schema"].getStr == "entrypoints/2"
     check list["program"].getStr == "fixture"
     check list["default"].getStr == "main"
-    check entryNamesIn(list) == @allEntries
+    check list["selector"].getBool
+    check not list["testOnly"].getBool
+    check entryNamesIn(list) == @["main"] & @runtimeEntries
     for e in list["entries"]:
-      let select = e["select"]
-      let name = e["name"].getStr
       check e["doc"].getStr.len > 0
-      if name == "compile-only":
-        check select == %*["compiletime"]
-      else:
-        check select == %*["compiletime", "runtime"]
+      check not e.hasKey("select")
     # the tests entry lists its tests; the others carry no contributions
     var testsEntry: JsonNode
     for e in list["entries"]:
       if e["name"].getStr == "tests":
         testsEntry = e
       else:
-        check not e.hasKey("entries")
-    check testsEntry["entries"] ==
+        check not e.hasKey("notes")
+    check testsEntry["notes"] ==
       %*["passes", "also-passes", "fails-when-asked"]
     check testsEntry["args"].getStr.len > 0
     # listing runs nothing
-    let r = run(defaultBinary(), "--entrypoint=list")
+    let r = run(allBinary(), "--entrypoint=list")
     check "MAINMARKER" notin r.output and r.errors == ""
 
   test "the manifest the compiler writes is the list the binary prints":
@@ -122,12 +148,13 @@ suite "test_cs_m13_entry_selection":
     createDir(scratchRoot)
     if fileExists(manifest):
       removeFile(manifest)
-    let exe = build("fx_manifest", "-d:entrypointsManifest=" & manifest)
+    let exe = build("fx_manifest", "-d:entrypoint=main," &
+      runtimeEntries.join(","), "-d:entrypointsManifest=" & manifest)
     check fileExists(manifest)
     let written = parseJson(readFile(manifest))
     check written == listOf(exe)
-    check written == listOf(defaultBinary())
-    check entryNamesIn(written) == @allEntries
+    check written == listOf(allBinary())
+    check entryNamesIn(written) == @["main"] & @runtimeEntries
     # a binary built for one entry writes that entry's manifest
     let one = scratchRoot / "fx_manifest_tests.json"
     if fileExists(one):
@@ -138,9 +165,10 @@ suite "test_cs_m13_entry_selection":
     check entryNamesIn(oneDoc) == @["fuzz-len"]
     check oneDoc["default"].getStr == "fuzz-len"
     check oneDoc["entries"][0]["doc"].getStr == "fuzz the input length"
+    check not oneDoc["selector"].getBool
 
   test "at run time each entry does its own work":
-    let exe = defaultBinary()
+    let exe = allBinary()
     # tests: run all
     var r = run(exe, "--entrypoint=tests")
     check r.code == 0
@@ -189,7 +217,7 @@ suite "test_cs_m13_entry_selection":
     check r.output == "MAINMARKER verbose=true selector=[]\n"
 
   test "a failing input aborts the fuzz entry and a failing test fails tests":
-    let exe = defaultBinary()
+    let exe = allBinary()
     var r = runWith(exe, @["--entrypoint=fuzz-len"], input = "abcdefgh")
     check r.code != 0
     check "Fuzzed code raised exception" in r.output
@@ -231,21 +259,14 @@ suite "test_cs_m13_entry_selection":
     r = run(compileTimeBinary("compile-only"))
     check r.code == 0 and r.output == "COMPILEONLYMARKER\n"
 
-  test "a binary built for one entry lists that entry and holds no other":
+  test "a binary built for one entry names that entry and holds no other":
     for entry in allEntries:
       let exe = compileTimeBinary(entry)
-      var list: JsonNode
-      if entry == "tests":
-        # the `tests:` block of a binary built for the tests runs when the
-        # process starts, before the list is answered (see entrypoints/tests):
-        # the list is the last line of the output
-        let r = run(exe, "--entrypoint=list")
-        require r.code == 0
-        list = parseJson(r.output.strip.splitLines[^1])
-      else:
-        list = listOf(exe)
-      check list["default"].getStr == entry
-      check entryNamesIn(list) == @[entry]
+      # its marker, read from the file, names that entry alone
+      let doc = parseJson(readMarker(exe).document)
+      check doc["default"].getStr == entry
+      check not doc["selector"].getBool
+      check entryNamesIn(doc) == @[entry]
     # the markers each entry's code alone holds
     const markers = [
       ("main", "MAINMARKER"), ("tests", "TESTMARKER"),
@@ -259,21 +280,21 @@ suite "test_cs_m13_entry_selection":
       discard compileTimeBinary(entry)
       for (owner, marker) in markers:
         check binaryHolds(name, marker) == (owner == entry)
-    # the binary that carries every entry holds every marker of the entries
-    # it can run (the compile-only entry is not in it)
-    discard defaultBinary()
+    # the binary that carries every entry it can select holds every marker
+    # of them (the compile-only entry is not in it)
+    discard allBinary()
     for (owner, marker) in markers:
       checkpoint(owner & ": " & marker)
-      check binaryHolds("fx_default", marker) == (owner != "compile-only")
+      check binaryHolds("fx_all", marker) == (owner != "compile-only")
     # and the others are smaller than the whole
-    let whole = getFileSize(binaryOf("fx_default"))
+    let whole = getFileSize(binaryOf("fx_all"))
     for entry in allEntries:
       check getFileSize(binaryOf("fx_ct_" & entry)) < whole
     echo "binary sizes: whole ", whole, ", main ",
       getFileSize(binaryOf("fx_ct_main")), ", tests ",
       getFileSize(binaryOf("fx_ct_tests"))
 
-  test "-d:entrypointRuntime=off removes the selector and the list":
+  test "-d:entrypointRuntime=off builds main alone, without the selector":
     let exe = build("fx_runtime_off", "-d:entrypointRuntime=off")
     # main is all it runs: the selector is an ordinary argument, which the
     # clispec description accepts as its internal parameter
@@ -281,26 +302,26 @@ suite "test_cs_m13_entry_selection":
     check r.code == 0
     check r.output == "MAINMARKER verbose=false selector=[tests]\n"
     r = run(exe, "--entrypoint=list")
-    check "entrypoints/1" notin r.output
+    check "entrypoints/2" notin r.output
     check r.output == "MAINMARKER verbose=false selector=[list]\n"
+    check markerEntries(exe) == @["main"]
     # The selector's error path, `entryUsageError`, is detected by its name,
     # which the binary holds as data (the symbol table, and the procedure's
     # frame name for stack traces) exactly when the procedure is compiled in.
     # Its message text is no marker: the C compiler may store a short
     # literal as immediate operands of the instructions that copy it, so the
     # text is not in the binary in one piece even when the code is.
-    check not binaryHolds("fx_runtime_off", "entrypoints/1")
     check not binaryHolds("fx_runtime_off", "entryUsageError")
-    check binaryHolds("fx_default", "entrypoints/1")
-    check binaryHolds("fx_default", "entryUsageError")
+    discard allBinary()
+    check binaryHolds("fx_all", "entryUsageError")
     check getFileSize(binaryOf("fx_runtime_off")) <
-      getFileSize(binaryOf("fx_default"))
+      getFileSize(binaryOf("fx_all"))
     # without the selector, the other entries are not in the binary either
     check not binaryHolds("fx_runtime_off", "FUZZMARKER")
     check not binaryHolds("fx_runtime_off", "TESTMARKER")
 
   test "the run-time selector is in no help screen":
-    let exe = defaultBinary()
+    let exe = allBinary()
     for args in [@["--help"], @["-h"], @["run", "--help"]]:
       let r = runWith(exe, args)
       check "entrypoint" notin r.output
@@ -338,7 +359,7 @@ suite "test_cs_m13_entry_selection":
     check "TESTMARKER" notin r.output
 
   test "negative: selecting an unknown entry fails and names the known ones":
-    let exe = defaultBinary()
+    let exe = allBinary()
     for args in [@["--entrypoint=nonesuch"], @["--entrypoint", "nonesuch"]]:
       let r = runWith(exe, args)
       check r.code == 64
@@ -348,19 +369,21 @@ suite "test_cs_m13_entry_selection":
         check name in r.errors
       # `main` ran no code
       check "MAINMARKER" notin r.output
-    # an entry that exists but needs its own binary says how to build it
+    # an entry the program has but this binary was not built with is unknown
+    # to it, and the message says how a binary gets its entries
     var r = run(exe, "--entrypoint=compile-only")
     check r.code == 64
-    check "cannot be selected at run time" in r.errors
-    check "-d:entrypoint=compile-only" in r.errors
+    check "unknown entry 'compile-only'" in r.errors
+    check "-d:entrypoint=" in r.errors
     check "COMPILEONLYMARKER" notin r.output
     # no name
     r = run(exe, "--entrypoint")
     check r.code == 64 and "needs an entry name" in r.errors
-    # the same, from a binary built for another entry
+    # a binary built for another entry alone has no selector: the word is
+    # an argument of that entry, and main does not run
     r = run(compileTimeBinary("tests"), "--entrypoint=main")
-    check r.code == 64
-    check "built for the 'tests' entry only" in r.errors
+    check r.code == 0
+    check "3 of 3 tests passed" in r.output
     check "MAINMARKER" notin r.output
     # at compile time
     let bad = compileProgram(fixture, "fx_unknown_entry",
@@ -376,26 +399,31 @@ suite "test_cs_m13_entry_selection":
     check fileExists(compileTimeBinary("tests"))
 
   test "negative: an entry that is not selectable at compile time is refused":
-    # a runtime-only entry cannot be the target of -d:entrypoint
+    # a binary's entries are named at compile time, so a runtime-only entry
+    # cannot be in one: alone or beside main
     let src = scratchRoot / "runtime_only.nim"
     createDir(scratchRoot)
     writeFile(src, """
 import entrypoints
 entryPoint "late", select = {runTime}:
   echo "LATE"
+entryPoint "both":
+  echo "BOTH"
 main:
   echo "MAIN"
 """)
-    let bad = compileProgram(src, "fx_runtime_only_bad",
-      ["-d:entrypoint=late"], [repoDir / "src"])
-    check bad.code != 0
-    check "cannot be selected at compile time" in bad.output & bad.errors
-    check "'late'" in bad.output & bad.errors
-    let good = compileProgram(src, "fx_runtime_only_good", [],
-      [repoDir / "src"])
+    for flag in ["-d:entrypoint=late", "-d:entrypoint=main,late"]:
+      let bad = compileProgram(src, "fx_runtime_only_bad", [flag],
+        [repoDir / "src"])
+      check bad.code != 0
+      check "cannot be named in -d:entrypoint" in bad.output & bad.errors
+      check "'late'" in bad.output & bad.errors
+    # the control: an entry that allows both is selected at run time
+    let good = compileProgram(src, "fx_runtime_only_good",
+      ["-d:entrypoint=main,both"], [repoDir / "src"])
     check good.code == 0
-    check run(binaryOf("fx_runtime_only_good"), "--entrypoint=late").output ==
-      "LATE\n"
+    check run(binaryOf("fx_runtime_only_good"), "--entrypoint=both").output ==
+      "BOTH\n"
 
   test "negative: an entry registered after main: is a compile error":
     let src = scratchRoot / "late_entry.nim"

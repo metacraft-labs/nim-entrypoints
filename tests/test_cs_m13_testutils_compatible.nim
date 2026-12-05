@@ -12,10 +12,12 @@
 ##   same tests with the same output, and the same exit code, with a failing
 ##   test too (the negative control: the comparison is not between two empty
 ##   runs); built without it, both run `programMain` and no tests;
-## * `-d:testutils_test_build` and `-d:entrypoint=tests` are the same build;
-## * only through nim-entrypoints can the same binary, built for everything,
-##   run its tests at run time (`--entrypoint=tests`), list them and run one
-##   by name, and list its entries; the other build ignores the selector;
+## * `-d:testutils_test_build` and `-d:entrypoint=tests` run the same tests
+##   with the same output;
+## * only through nim-entrypoints can a binary built with the program and its
+##   tests (`-d:entrypoint=main,tests`) run its tests at run time
+##   (`--entrypoint=tests`), list them and run one by name, and list its
+##   entries; the other build ignores the selector;
 ## * the path order decides which implementation is used (compat searched
 ##   after nim-testutils changes nothing);
 ## * a fuzz source reads its input and aborts on a failing one as before, in
@@ -115,8 +117,9 @@ suite "test_cs_m13_testutils_compatible":
     check binaryHolds("tu_shim_default", "PROGRAM MAIN")
 
   test "through nim-entrypoints the same binary runs its tests at run time":
-    let exe = binaryOf("tu_shim_default")
-    discard build("tu_shim_default", "mod_units.nim", true)
+    let exe = build("tu_shim_multi", "mod_units.nim", true,
+      "-d:entrypoint=main,tests")
+    check run(exe).output.startsWith("PROGRAM MAIN 42\n")
     let all = run(exe, "--entrypoint=tests")
     check all.code == 0
     check normalizeTimings(all.output) ==
@@ -135,14 +138,15 @@ suite "test_cs_m13_testutils_compatible":
     let plain = run(binaryOf("tu_base_default"), "--entrypoint=tests")
     check plain.output.startsWith("PROGRAM MAIN 42\n")
     check "0 tests run" in plain.output
-    check not binaryHolds("tu_base_default", "entrypoints/1")
-    check binaryHolds("tu_shim_default", "entrypoints/1")
+    check not binaryHolds("tu_base_default", "entrypoints/2")
+    check binaryHolds("tu_shim_multi", "entrypoints/2")
 
   test "the path order decides: compat searched after nim-testutils is unused":
     # compat given first is searched last, so the real moduletests wins
     var paths = @[compat, testutilsPath()] & packagePaths()
-    let r = compileProgram(fixtures / "mod_units.nim", "tu_order_control", [],
-      paths)
+    # (built as the shim's run-time build is, so only the path differs)
+    let r = compileProgram(fixtures / "mod_units.nim", "tu_order_control",
+      ["-d:entrypoint=main,tests"], paths)
     checkpoint(r.output & r.errors)
     require r.code == 0
     let out1 = run(binaryOf("tu_order_control"), "--entrypoint=tests")
@@ -151,7 +155,8 @@ suite "test_cs_m13_testutils_compatible":
 
   test "negative: unittest2 imported first cannot silently skip the tests":
     # unittest2 then reads the selector as a test filter; the probe notices
-    let exe = build("tu_shim_order", "mod_order.nim", true)
+    let exe = build("tu_shim_order", "mod_order.nim", true,
+      "-d:entrypoint=main,tests")
     let bad = run(exe, "--entrypoint=tests")
     check bad.code == 64
     check "took the selector argument for a test filter" in bad.errors
@@ -159,13 +164,21 @@ suite "test_cs_m13_testutils_compatible":
     # with a filter of its own the run works (the filter is a union)
     let one = run(exe, "--entrypoint=tests", "--run=s::t")
     check one.code == 0 and "1 tests run" in one.output
-    # the build for the tests is unaffected by the order
-    let direct = run(build("tu_shim_order_ep", "mod_order.nim", true,
-      "-d:entrypoint=tests"))
+    # the test-only build, given no argument, is unaffected by the order
+    let directExe = build("tu_shim_order_ep", "mod_order.nim", true,
+      "-d:entrypoint=tests")
+    let direct = run(directExe)
     check direct.code == 0 and "1 tests run" in direct.output
+    # but given the answer option, which unittest2 would read as a filter,
+    # the probe notices too
+    let answer = answerFile("tu_order")
+    let viaOut = run(directExe, "--out=" & answer)
+    check viaOut.code == 64
+    check "took the selector argument for a test filter" in viaOut.errors
     # and the define that turns filtering off fixes the order problem
     let fixed = run(build("tu_shim_order_fixed", "mod_order.nim", true,
-      "-d:unittest2DisableParamFiltering"), "--entrypoint=tests")
+      "-d:entrypoint=main,tests", "-d:unittest2DisableParamFiltering"),
+      "--entrypoint=tests")
     check fixed.code == 0 and "1 tests run" in fixed.output
 
   test "fuzz sources behave as before (AFL shape) and fail on a bad input":

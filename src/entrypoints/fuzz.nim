@@ -14,7 +14,13 @@
 ##
 ## The target is the entry ``fuzz-parser``.
 ##
-## * At run time (``prog --entrypoint=fuzz-parser [<file>]``) the entry reads
+## The entry is in a binary when its build names it:
+## ``-d:entrypoint=fuzz-parser`` (the target alone, its arguments bare) or
+## ``-d:entrypoint=main,fuzz-parser`` (with the program; select it with
+## ``--entrypoint=fuzz-parser``).
+##
+## * Run (``prog [<file>]``, or ``prog --entrypoint=fuzz-parser [<file>]``
+##   in a binary that also holds ``main``), the entry reads
 ##   its input from the file named by its first argument, or from standard
 ##   input, and runs the body once on it: the shape AFL-style fuzzers, and a
 ##   person reproducing a crash, use. ``payload`` is a ``seq[byte]`` (a
@@ -31,7 +37,8 @@
 ## * ``-d:honggfuzz`` with ``-d:llvmFuzzer`` selects honggfuzz's use of the same
 ##   exports.
 ##
-## Fuzz entries are listed with every other entry, so a tool finds the targets
+## A binary's fuzz entries are in its description with every other entry (the
+## manifest and the marker, see ``entrypoints``), so a tool finds the targets
 ## of a binary without running it.
 
 import std/[macros, strutils]
@@ -143,13 +150,14 @@ macro fuzzTarget*(name: static string; rest: varargs[untyped]): untyped =
   let entryName = "fuzz-" & name
   let (init, test) = splitFuzzBody(o.body)
   when defined(llvmFuzzer):
-    let index = registerEntry(entryName,
+    discard registerEntry(entryName,
       if o.doc.len > 0: o.doc else: "fuzz target " & name & " (libFuzzer)",
       o.args, {compileTime})
-    discard index
-    if compileSelected == entryName:
+    if entryEnabled(entryName):
+      # `registerEntry` has refused a list of several entries: the harness
+      # replaces the program's main.
       result = llvmHarness(init, test)
-    elif compileSelected == "":
+    elif onlyEntry == "main":
       error("entrypoints: -d:llvmFuzzer builds a libFuzzer harness, which " &
         "replaces the program's main: pick the target with " &
         "-d:entrypoint=" & entryName)
@@ -159,13 +167,7 @@ macro fuzzTarget*(name: static string; rest: varargs[untyped]): untyped =
     let doc = if o.doc.len > 0: o.doc else: "fuzz target " & name
     let args = if o.args.len > 0: o.args else: "[<input file>]"
     let index = registerEntry(entryName, doc, args, o.select)
-    if compileSelected == entryName and compileTime notin o.select:
-      error("entrypoints: entry '" & entryName & "' cannot be selected at " &
-        "compile time (its select does not include compileTime)")
-    let selected =
-      if compileSelected != "": compileSelected == entryName
-      else: entryEmitted(o.select)
-    if not selected:
+    if not entryEnabled(entryName):
       return newEmptyNode()
     let p = genSym(nskProc, "fuzz_" & name.replace('-', '_'))
     setEntryProc(index, p)

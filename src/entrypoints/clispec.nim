@@ -1,9 +1,11 @@
 ## entrypoints/clispec: the run-time entry selector in a clispec description.
 ##
-## A program that parses its command line with clispec and selects entries at
-## run time declares the selector as an internal parameter of its root command
-## (``visibility = internal``): help never shows it, completion never offers
-## it, the machine-readable help lists it marked internal, and a command line
+## A program that parses its command line with clispec and is built with
+## several entries (``-d:entrypoint=main,...``), so that it selects among them
+## at run time, declares the selector as an internal parameter of its root
+## command (``visibility = internal``): help never shows it, completion never
+## offers it, the machine-readable help lists it marked internal, and a
+## command line
 ## that gives it anywhere but first (where ``entrypoints`` takes it before
 ## ``main`` runs) fills the configuration field ``entrypoint``.
 ##

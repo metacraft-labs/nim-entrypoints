@@ -2,11 +2,10 @@
 ##
 ## A program writes its ordinary entry in a ``main:`` block. A library
 ## registers further entries with ``entryPoint``: running the program's tests,
-## describing its command line, fuzzing a function, and so on. An entry is
-## chosen at compile time, which builds a binary for that entry only, or at
-## run time, by naming it in the first argument. A binary can list the entries
-## it carries, so a tool that builds or runs it discovers them without
-## running ``main``.
+## describing its command line, fuzzing a function, and so on. Which entries a
+## binary holds is decided when it is compiled. By default a binary holds
+## ``main`` alone; ``-d:entrypoint=main,tests`` builds one that holds ``main``
+## and the tests, and chooses between them at run time.
 ##
 ## .. code-block:: nim
 ##   import entrypoints
@@ -18,10 +17,11 @@
 ##   main:
 ##     echo "the program"
 ##
-## ``prog`` runs ``main``; ``prog --entrypoint=tests`` runs the tests;
-## ``nim c -d:entrypoint=tests prog.nim`` builds a binary that runs the tests
-## and holds nothing of ``main``; ``prog --entrypoint=list`` prints the
-## entries as JSON.
+## ``nim c prog.nim`` builds the program and nothing else: no test code, no
+## selector. ``nim c -d:entrypoint=main,tests prog.nim`` builds a binary where
+## ``prog`` runs ``main`` and ``prog --entrypoint=tests`` runs the tests.
+## ``nim c -d:entrypoint=tests prog.nim`` builds a binary that holds the tests
+## alone and takes the tests entry's arguments bare (``prog --list``).
 ##
 ## Registry
 ## ========
@@ -37,15 +37,19 @@
 ##
 ## .. code-block:: nim
 ##   entryPoint "tests", doc = "run the program's tests",
-##              select = {compileTime, runTime}:
+##              select = {compileTime, runTime}, out = true:
 ##     runAllTests(entryArgs())
 ##
 ## * The name is a literal matching ``[a-z][a-z0-9-]*``. ``main`` belongs to
-##   the ``main:`` block and ``list`` to the machine-readable list.
-## * ``select`` says how the entry can be chosen: ``compileTime``
-##   (``-d:entrypoint=<name>``), ``runTime`` (the first argument), or both
-##   (the default). An entry that needs a binary of its own, such as a
-##   libFuzzer target, is ``{compileTime}`` only.
+##   the ``main:`` block and ``list`` to the list of entries.
+## * ``select`` says how the entry can be chosen: ``compileTime`` (named in
+##   ``-d:entrypoint=``), ``runTime`` (by the selector of a binary that holds
+##   several entries), or both (the default). An entry that needs a binary of
+##   its own, such as a libFuzzer target, is ``{compileTime}`` only, and must
+##   then be the only entry of its binary.
+## * ``out = true`` says the entry writes a machine answer, which it writes
+##   to the file the caller names with the answer option ``--out=<path>``
+##   (see "The answer option" below). The default is ``false``.
 ## * ``doc`` is the line the list shows; ``args`` describes the entry's
 ##   arguments for the list.
 ## * The body is the whole of the entry's work. ``entryArgs()`` is its
@@ -53,55 +57,96 @@
 ##   ``return`` or ``quit``) to give the process's exit code.
 ## * A library packages an entry as a template or macro that expands to
 ##   ``entryPoint``. ``addEntryNote`` lets many modules contribute to one
-##   entry's list (every test of every module, for the tests entry), and
+##   entry's notes (every test of every module, for the tests entry), and
 ##   ``expectEntryNote`` makes the compile fail when a note it names is
 ##   missing from that list once ``main:`` closes it.
 ##
-## Selection
-## =========
+## Choosing the entries of a binary
+## ================================
 ##
-## Compile time, in the style of nim-chronicles: with no define every
-## registered entry is compiled in, and the ones that allow it can be chosen at
-## run time. ``-d:entrypoint=<name>`` builds for that entry only: the other
-## entries' ``entryPoint`` forms expand to nothing (their bodies are not even
-## type-checked, so a library's other entries need not compile for this
-## binary's target) and ``main:``'s body is skipped. ``-d:entrypoint=main``
-## builds ``main`` only. An unknown name stops the compile and lists the
-## registered ones.
+## At compile time, in the style of nim-chronicles: a binary holds the entries
+## its build names and nothing of the others.
 ##
-## ``-d:entrypointRuntime=off`` removes the run-time selector and the list
-## from a binary that carries every entry: ``main`` is all it runs, and the
-## code that reads the arguments for them is not compiled.
+## * With no define the binary holds ``main`` only: no run-time selector, no
+##   ``list`` entry, and no code of any other entry.
+## * ``-d:entrypoint=<name>[,<name>...]`` names the entries the binary holds.
+##   ``main`` runs when no entry is selected if it is in the list; a list
+##   without ``main`` names one entry. Every other entry's ``entryPoint``
+##   expands to nothing (its body is not even type-checked, so a library's
+##   other entries need not compile for this binary's target), and ``main:``'s
+##   body is skipped when ``main`` is not in the list. A name that no entry
+##   has stops the compile and lists the registered ones.
+## * ``-d:entrypointRuntime=off`` is a synonym of ``-d:entrypoint=main``.
+## * ``-d:testutils_test_build`` (the define nim-testutils' runner passes) is
+##   read as ``-d:entrypoint=tests``; see ``entrypoints/tests``.
 ##
-## Run time: the selector is the *first* argument, ``--entrypoint=<name>`` or
-## ``--entrypoint <name>``. It is taken before ``main`` runs and the rest of
-## the arguments belong to the entry (``entryArgs()``). Because it is only
-## recognised first, it cannot collide with a program's own parameters.
-## An unknown name prints an error naming the entries and exits with 64; an
-## entry that cannot be selected at run time says it needs
-## ``-d:entrypoint=<name>``. A program with a clispec description declares the
-## same parameter in it, as an internal one (``entrypoints/clispec``).
+## A project usually names its entries in its configuration (``config.nims``,
+## ``nim.cfg``, or its build declaration), for example
+## ``-d:entrypoint=main,tests`` for development builds and nothing for a
+## release.
 ##
-## The list
+## Run time
 ## ========
 ##
-## ``--entrypoint=list`` prints one JSON document and exits:
+## Only a binary that holds more than one entry has a run-time selector and
+## the ``list`` entry. There the selector is the *first* argument,
+## ``--entrypoint=<name>`` or ``--entrypoint <name>``. It is taken before
+## ``main`` runs and the rest of the arguments belong to the entry
+## (``entryArgs()``); with no selector ``main`` runs. Because it is only
+## recognised first, it cannot collide with a program's own parameters. An
+## unknown name prints an error naming the entries and exits with 64. A program
+## with a clispec description declares the same parameter in it, as an
+## internal one (``entrypoints/clispec``).
+##
+## A binary that holds one entry has no selector: its arguments belong to
+## that entry, bare.
+##
+## The answer option
+## =================
+##
+## An entry that writes a machine answer (``out = true``; ``list`` and the
+## tests entry) writes it to the file named by ``--out=<path>``, which comes
+## right after the selector in a binary that has one, and first in a binary
+## that holds one entry. The answer is one JSON document; the file is written
+## whole or not at all (a temporary file beside it, renamed onto it), and a
+## path that cannot be written is named on standard error with exit code 70.
+## ``--out`` is not among ``entryArgs()``; given anywhere else among such an
+## entry's arguments, or with no path, it exits with 64. For every other
+## entry ``--out`` is an ordinary argument of that entry, so a ``main`` that
+## has an ``--out`` option of its own keeps it. Without the option an entry
+## prints its answer to standard output, for a person at a terminal.
+##
+## The list, the manifest and the marker
+## =====================================
+##
+## Every binary is described by one document, schema ``entrypoints/2``:
 ##
 ## .. code-block::
-##   {"schema":"entrypoints/1","program":"tool","default":"main",
-##    "entries":[{"name":"main","doc":"...","select":["compiletime","runtime"]},
-##               {"name":"tests","doc":"...","select":["compiletime","runtime"],
-##                "args":"...","entries":["<contributed notes>"]}]}
+##   {"schema":"entrypoints/2","program":"tool","default":"main",
+##    "selector":true,"testOnly":false,"answerOption":"--out",
+##    "framework":"nim-entrypoints",
+##    "entries":[{"name":"main","doc":"run the program"},
+##               {"name":"tests","doc":"...","args":"...",
+##                "notes":["<contributed notes>"]}]}
 ##
-## ``-d:entrypointsManifest=<path>`` makes the compiler write the same
-## document to ``path`` (a relative path is relative to the compiler's working
-## directory), so a tool that cannot run the binary (a cross-compiled one) still
-## discovers the entries. A binary built for one entry lists that entry only.
+## ``default`` is the entry that runs with no selector; ``selector`` says
+## whether the binary has one; ``testOnly`` whether its only entry is the
+## tests; ``answerOption`` is the answer option's spelling; ``framework`` is
+## who answers the tests entry. ``notes`` are what libraries contributed
+## (``addEntryNote``; the test names known at compile time, for the tests
+## entry).
 ##
-## ``-d:testutils_test_build`` is read as ``-d:entrypoint=tests``, the
-## define nim-testutils' runner passes.
+## * ``--entrypoint=list`` (a binary with more than one entry) prints it, or
+##   writes it to ``--out=<path>``. It is there for a person: a tool learns a
+##   binary's entries without running it, from the two below.
+## * ``-d:entrypointsManifest=<path>`` makes the compiler write it to
+##   ``path`` (a relative path is relative to the compiler's working
+##   directory), for every binary, whatever its entries.
+## * Every binary embeds it, without ``notes``, as its protocol marker, which
+##   a tool reads from the file without running it (``entrypoints/marker``
+##   has the layout and a reader).
 
-import std/[compilesettings, macros, os, strutils]
+import std/[compilesettings, exitprocs, macros, os, strutils]
 
 type
   SelectKind* = enum
@@ -109,23 +154,79 @@ type
     compileTime = "compiletime"
     runTime = "runtime"
 
+func parseEntryList(s: string): seq[string] =
+  ## The names of ``-d:entrypoint=<name>[,<name>...]``, as written.
+  for part in s.split(','):
+    result.add(part.strip())
+
+func entryListProblem(names: seq[string]): string =
+  ## Why the ``-d:entrypoint`` list cannot be used, or "".
+  for i, n in names:
+    if n.len == 0:
+      return "-d:entrypoint: an empty name in the list; write " &
+        "-d:entrypoint=<name>[,<name>...]"
+    if n == "list":
+      return "-d:entrypoint: 'list' is the list of a binary's entries, " &
+        "not an entry to build for; a binary with more than one entry has it"
+    for j in 0 ..< i:
+      if names[j] == n:
+        return "-d:entrypoint: '" & n & "' is named twice"
+  if names.len > 1 and "main" notin names:
+    return "-d:entrypoint=" & names.join(",") & ": a binary with more " &
+      "than one entry runs main when no entry is selected, so the list " &
+      "names main too (or names one entry)"
+
 const
   entrypointDefine {.strdefine: "entrypoint".} = ""
-  entrypointRuntimeDefine {.strdefine: "entrypointRuntime".} = "on"
+  entrypointRuntimeDefine {.strdefine: "entrypointRuntime".} = ""
   entrypointsManifestDefine {.strdefine: "entrypointsManifest".} = ""
-  compileSelected* =
+  entryListGiven = entrypointDefine.len > 0
+  enabledEntries*: seq[string] =
     when entrypointDefine == "true":
-      {.error: "-d:entrypoint needs a name: -d:entrypoint=<name>".}
-    elif entrypointDefine.len > 0: entrypointDefine
-    elif defined(testutils_test_build): "tests"
-    else: ""
-    ## The entry this binary is built for, or empty when it carries every
-    ## entry.
-  runtimeEnabled* =
-    when entrypointRuntimeDefine == "on": true
-    elif entrypointRuntimeDefine == "off": false
-    else: {.error: "-d:entrypointRuntime is on or off".}
-    ## Whether the run-time selector (and the list) is compiled in.
+      # What Nim gives a bare `-d:entrypoint`.
+      {.error: "-d:entrypoint needs a name: -d:entrypoint=<name>[,<name>...]".}
+    elif entrypointRuntimeDefine == "off":
+      when entryListGiven and entrypointDefine != "main":
+        {.error: "-d:entrypointRuntime=off is -d:entrypoint=main; it " &
+          "cannot be combined with -d:entrypoint=" & entrypointDefine.}
+      else: @["main"]
+    elif entrypointRuntimeDefine.len > 0:
+      {.error: "-d:entrypointRuntime takes only 'off' (a synonym of " &
+        "-d:entrypoint=main); name a binary's entries with " &
+        "-d:entrypoint=<name>[,<name>...]".}
+    elif entryListGiven: parseEntryList(entrypointDefine)
+    elif defined(testutils_test_build): @["tests"]
+    else: @["main"]
+    ## The entries this binary holds, as the build named them; ``@["main"]``
+    ## when it named none.
+  multiEntry* = enabledEntries.len > 1
+    ## Whether the binary holds several entries, and so has the run-time
+    ## selector and the ``list`` entry.
+  onlyEntry* = (if enabledEntries.len == 1: enabledEntries[0] else: "")
+    ## The binary's one entry, or "" when it holds several.
+  testutilsTestBuild* = defined(testutils_test_build) and not entryListGiven
+    ## A build nim-testutils' runner made (``-d:testutils_test_build``
+    ## without ``-d:entrypoint``): its tests entry keeps nim-testutils'
+    ## behaviour (``entrypoints/tests``).
+
+const listProblem = entryListProblem(enabledEntries)
+when listProblem.len > 0:
+  {.error: listProblem.}
+
+const
+  usageExitCode* = 64
+    ## EX_USAGE: an unknown or unusable entry, or a misplaced answer option.
+  answerWriteExitCode* = 70
+    ## EX_SOFTWARE: the answer file named by ``--out`` cannot be written.
+  answerOption* = "--out"
+    ## The answer option's spelling: ``--out=<path>``.
+  markerMagic* = "nim-entrypoints-marker/1:"
+    ## What precedes the document in the protocol marker
+    ## (``entrypoints/marker``).
+
+proc entryEnabled*(name: string): bool {.compileTime.} =
+  ## Whether code for entry ``name`` belongs in this binary.
+  name in enabledEntries
 
 # ---------------------------------------------------------------------------
 # The compile-time registry.
@@ -137,6 +238,8 @@ type
     doc: string
     args: string
     select: set[SelectKind]
+    answers: bool
+      ## ``out = true``: the entry writes a machine answer.
     sym: NimNode
     notes: seq[string]
     expected: seq[tuple[note, missing: string]]
@@ -171,11 +274,12 @@ template registeredNames(): string =
     names.add(", " & entryRegistry[i].name)
   names
 
-proc registerEntry*(name, doc, args: string; select: set[SelectKind]): int
-    {.compileTime.} =
+proc registerEntry*(name, doc, args: string; select: set[SelectKind];
+                    answers = false): int {.compileTime.} =
   ## Records an entry in the registry and returns its index. ``entryPoint``
   ## calls this; call it directly to register an entry whose code the library
-  ## emits itself (see ``setEntryProc``).
+  ## emits itself (see ``setEntryProc``). ``answers``: the entry writes a
+  ## machine answer (``out = true``).
   if registryClosed:
     error("entrypoints: entry '" & name & "' is registered after `main:`; " &
       "move the entryPoint above the `main:` block (an entry registered " &
@@ -193,12 +297,20 @@ proc registerEntry*(name, doc, args: string; select: set[SelectKind]): int
   if select == {}:
     error("entrypoints: entry '" & name & "' must allow at least one way " &
       "of selecting it")
+  if name in enabledEntries:
+    if compileTime notin select:
+      error("entrypoints: entry '" & name & "' cannot be named in " &
+        "-d:entrypoint (its select does not include compileTime)")
+    if multiEntry and runTime notin select:
+      error("entrypoints: entry '" & name & "' cannot be selected at run " &
+        "time (its select does not include runTime), so it must be the only " &
+        "entry of its binary: -d:entrypoint=" & name)
   entryRegistry.add(EntryDef(name: name, doc: doc, args: args,
-    select: select))
+    select: select, answers: answers))
   entryRegistry.high
 
 proc addEntryNote*(name, note: string) {.compileTime.} =
-  ## Adds a line to the ``entries`` the list shows for entry ``name`` (the
+  ## Adds a line to the ``notes`` the list shows for entry ``name`` (the
   ## tests entry lists each test's name this way). The entry must have been
   ## registered.
   let i = registryIndex(name)
@@ -228,17 +340,6 @@ proc setEntryProc*(index: int; sym: NimNode) {.compileTime.} =
   ## Gives entry ``index`` the procedure (taking nothing, returning ``int``,
   ## the exit code) that the dispatcher calls when it is chosen.
   entryRegistry[index].sym = sym
-
-proc entryIsSelected*(name: string): bool {.compileTime.} =
-  ## Whether code for entry ``name`` belongs in this binary at all.
-  compileSelected == "" or compileSelected == name
-
-proc entryEmitted*(select: set[SelectKind]): bool {.compileTime.} =
-  ## Whether an entry that allows ``select`` is compiled into this binary
-  ## when the entry is not excluded by the compile-time selection:
-  ## without ``-d:entrypoint``, entries that can be chosen at run time are
-  ## compiled in (unless ``-d:entrypointRuntime=off``).
-  compileSelected != "" or (runTime in select and runtimeEnabled)
 
 # ---------------------------------------------------------------------------
 # Compile-time argument reading.
@@ -271,16 +372,25 @@ proc selectSet(n: NimNode): set[SelectKind] {.compileTime.} =
   else:
     result.incl(one(n))
 
+proc boolValue(n: NimNode; what: string): bool {.compileTime.} =
+  if n.kind == nnkIdent or n.kind == nnkSym:
+    if n.eqIdent("true"): return true
+    if n.eqIdent("false"): return false
+  error("entrypoints: " & what & " is true or false", n)
+
 type EntryOptions* = object
   ## What an ``entryPoint``-style macro call carries besides its body.
   doc*, args*: string
   select*: set[SelectKind]
+  answers*: bool
+    ## ``out = true``.
   body*: NimNode
 
 proc entryOptions*(rest: NimNode; macroName: string): EntryOptions
     {.compileTime.} =
-  ## Reads ``doc = ".."``, ``args = ".."``, ``select = {..}`` and the trailing
-  ## body from the ``varargs[untyped]`` of an ``entryPoint``-style macro.
+  ## Reads ``doc = ".."``, ``args = ".."``, ``select = {..}``,
+  ## ``out = true|false`` and the trailing body from the
+  ## ``varargs[untyped]`` of an ``entryPoint``-style macro.
   result.select = {compileTime, runTime}
   for i in 0 ..< rest.len:
     let r = rest[i]
@@ -288,39 +398,23 @@ proc entryOptions*(rest: NimNode; macroName: string): EntryOptions
       if r[0].eqIdent("doc"): result.doc = constString(r[1], "doc")
       elif r[0].eqIdent("args"): result.args = constString(r[1], "args")
       elif r[0].eqIdent("select"): result.select = selectSet(r[1])
+      elif r[0].repr == "out":
+        # `out` is a keyword: the parser gives a type node, not an ident.
+        result.answers = boolValue(r[1], "out")
       else:
-        error("entrypoints: " & macroName & " takes doc, args and select, " &
-          "not '" & r[0].repr & "'", r)
+        error("entrypoints: " & macroName & " takes doc, args, select and " &
+          "out, not '" & r[0].repr & "'", r)
     elif i == rest.len - 1 and r.kind == nnkStmtList:
       result.body = r
     else:
       error("entrypoints: " & macroName & " is written " & macroName &
-        " \"<name>\"[, doc = \"..\"][, args = \"..\"][, select = {..}]: " &
-        "<body>", r)
+        " \"<name>\"[, doc = \"..\"][, args = \"..\"][, select = {..}]" &
+        "[, out = true]: <body>", r)
   if result.body.isNil:
     error("entrypoints: " & macroName & " needs a body (a `:` block)")
 
-macro entryPoint*(name: static string; rest: varargs[untyped]): untyped =
-  ## Registers the entry ``name`` and, when this binary carries it, defines
-  ## its body as the procedure the dispatcher calls. See the module
-  ## documentation.
-  let o = entryOptions(rest, "entryPoint")
-  let index = registerEntry(name, o.doc, o.args, o.select)
-  let selected =
-    if compileSelected != "": compileSelected == name
-    else: entryEmitted(o.select)
-  if compileSelected == name and compileTime notin o.select:
-    error("entrypoints: entry '" & name & "' cannot be selected at compile " &
-      "time (its select does not include compileTime)")
-  if not selected:
-    return newEmptyNode()
-  let p = genSym(nskProc, "entry_" & name.replace('-', '_'))
-  setEntryProc(index, p)
-  result = newProc(name = p, params = [ident"int"], body = o.body,
-    procType = nnkProcDef)
-
 # ---------------------------------------------------------------------------
-# Run time: what the dispatcher uses.
+# Run time: what the dispatcher and the entries use.
 # ---------------------------------------------------------------------------
 
 type EntrySelector* = tuple[name: string, taken: int]
@@ -337,29 +431,83 @@ proc parseSelector*(argv: openArray[string]): EntrySelector =
         return (argv[1], 2)
       return ("", 1)
 
+var answeringEntries: seq[string]
+  ## The entries of this binary that write a machine answer
+  ## (``out = true``), recorded when their modules start
+  ## (``declareAnsweringEntry``).
+
+proc declareAnsweringEntry*(name: string) =
+  ## Records that entry ``name`` writes a machine answer, so that
+  ## ``--out=<path>`` after its selector (or first, in a binary that holds
+  ## it alone) is the answer option. ``entryPoint ..., out = true`` calls it
+  ## when the module that declares the entry starts.
+  if name notin answeringEntries:
+    answeringEntries.add(name)
+
+proc entryAnswers*(name: string): bool =
+  ## Whether entry ``name`` writes a machine answer (``out = true``).
+  (multiEntry and name == "list") or name in answeringEntries
+
+type EntryCall* = object
+  ## How the process was asked to run its entry.
+  name*: string
+    ## The entry that runs.
+  answerGiven*: bool
+    ## ``--out=<path>`` came where the answer option goes, and the entry
+    ## writes a machine answer.
+  answerPath*: string
+    ## Its path ("" when not given, or given empty).
+  args*: seq[string]
+    ## The entry's arguments: without the selector and the answer option.
+
+proc entryCall*(): EntryCall =
+  ## Reads the process's arguments: which entry runs, the answer option, and
+  ## the entry's own arguments.
+  let argv = commandLineParams()
+  when onlyEntry == "main":
+    # A binary that holds main alone: every argument is main's.
+    result = EntryCall(name: "main", args: argv)
+  else:
+    var start = 0
+    when multiEntry:
+      let s = parseSelector(argv)
+      start = s.taken
+      result.name = if s.taken > 0 and s.name.len > 0: s.name else: "main"
+    else:
+      result.name = onlyEntry
+    if entryAnswers(result.name) and argv.len > start and
+        argv[start].startsWith(answerOption & "="):
+      result.answerGiven = true
+      result.answerPath = argv[start][answerOption.len + 1 .. ^1]
+      inc start
+    result.args = if start < argv.len: argv[start .. ^1] else: @[]
+
 proc entryArgs*(): seq[string] =
   ## The arguments of the running entry: the process's arguments without
-  ## the run-time selector, when one was given.
-  let argv = commandLineParams()
-  when runtimeEnabled:
-    let s = parseSelector(argv)
-    if s.taken > 0:
-      return argv[s.taken .. ^1]
-  argv
+  ## the run-time selector and the answer option, when they were given.
+  entryCall().args
+
+proc answerRequested*(): bool =
+  ## Whether the running entry was given ``--out=<path>``.
+  entryCall().answerGiven
+
+proc answerPath*(): string =
+  ## The path ``--out=<path>`` names, or "".
+  entryCall().answerPath
 
 proc selectedEntry*(): string =
-  ## The entry this process runs: the compile-time one, else the one the
+  ## The entry this process runs: the binary's only one, else the one the
   ## first argument names, else ``main``.
-  when compileSelected != "":
-    compileSelected
+  when onlyEntry.len > 0:
+    onlyEntry
   else:
-    when runtimeEnabled:
-      let s = parseSelector(commandLineParams())
-      if s.taken > 0 and s.name.len > 0:
-        return s.name
+    let s = parseSelector(commandLineParams())
+    if s.taken > 0 and s.name.len > 0:
+      return s.name
     "main"
 
-proc entryProgramName(): string =
+proc entryProgramName*(): string =
+  ## The running program's file name, for messages.
   try:
     getAppFilename().extractFilename
   except OSError:
@@ -377,66 +525,97 @@ proc exitImmediately*(code: int) {.noreturn.} =
     proc cExit(code: cint) {.importc: "_exit", header: "<unistd.h>", noreturn.}
   cExit(cint(code))
 
-const usageExitCode* = 64
-  ## EX_USAGE: the exit code of an unknown or unusable entry.
-
-proc entryUsageError*(name, runtimeNames, compileOnlyNames,
-                      thisBinary: string) {.noreturn.} =
+proc entryUsageError*(name, runtimeNames: string) {.noreturn.} =
   ## The message for a ``--entrypoint=<name>`` the binary cannot run.
-  let prog = entryProgramName()
-  var msg = prog & ": "
+  var msg = entryProgramName() & ": "
   if name.len == 0:
     msg.add("--entrypoint needs an entry name")
-  elif thisBinary.len > 0:
-    msg.add("this binary is built for the '" & thisBinary & "' entry only " &
-      "(it was compiled with -d:entrypoint=" & thisBinary & "), not '" &
-      name & "'")
-  elif name in compileOnlyNames.split(", "):
-    msg.add("entry '" & name & "' cannot be selected at run time; build " &
-      "the program with -d:entrypoint=" & name)
   else:
     msg.add("unknown entry '" & name & "'")
-  if thisBinary.len == 0:
-    msg.add("; the entries are: " & runtimeNames)
-    if compileOnlyNames.len > 0:
-      msg.add(" (and, with -d:entrypoint=<name>: " & compileOnlyNames & ")")
+  msg.add("; the entries of this binary are: " & runtimeNames & " (a " &
+    "binary holds the entries its build names with -d:entrypoint=)")
   stderr.writeLine(msg)
   quit(usageExitCode)
 
-proc entryPrelude*(listJson, runtimeNames, compileOnlyNames: string) =
-  ## The run-time selector of a binary that carries every entry: handles
-  ## ``--entrypoint=list`` and an unknown or unusable name. Returns when the
-  ## selected entry is one the dispatcher can run (``entryDispatchName``).
-  let s = parseSelector(commandLineParams())
-  if s.taken > 0:
-    if s.name == "list":
-      stdout.write(listJson & "\n")
-      exitImmediately(0)
-    if s.name.len == 0:
-      entryUsageError("", runtimeNames, compileOnlyNames, "")
+proc checkAnswerOption*(call: EntryCall) =
+  ## Refuses, with exit code 64, an answer option the entry cannot take:
+  ## ``--out=`` with no path, and ``--out`` anywhere but where the answer
+  ## option goes. Only for an entry that writes a machine answer; for any
+  ## other entry ``--out`` is that entry's own argument.
+  if not entryAnswers(call.name):
+    return
+  let place =
+    when multiEntry: "right after --entrypoint=" & call.name
+    else: "the first argument"
+  if call.answerGiven and call.answerPath.len == 0:
+    stderr.writeLine(entryProgramName() & ": " & answerOption &
+      "= needs a path: " & answerOption & "=<path>")
+    exitImmediately(usageExitCode)
+  for a in call.args:
+    if a == answerOption or a.startsWith(answerOption & "="):
+      stderr.writeLine(entryProgramName() & ": " & a.escape & ": the " &
+        "answer option is written " & answerOption & "=<path> and is " &
+        place & "; anywhere else it would reach the entry as an ordinary " &
+        "argument")
+      exitImmediately(usageExitCode)
 
-proc entryPreludeOne*(thisBinary, listJson: string) =
-  ## The selector of a binary built for the single entry ``thisBinary``:
-  ## ``--entrypoint=list`` lists that entry, ``--entrypoint=<thisBinary>`` is
-  ## accepted, any other name is an error.
+proc writeAnswer*(path, document: string) =
+  ## Writes ``document`` (and a line break) to ``path`` whole: to a temporary
+  ## file beside it, then renamed onto it, so ``path`` holds the whole
+  ## document or nothing. When it cannot, names the path on standard error
+  ## and exits with 70 (``answerWriteExitCode``).
+  let tmp = path & ".tmp-" & $getCurrentProcessId()
+  try:
+    writeFile(tmp, document & "\n")
+    moveFile(tmp, path)
+  except CatchableError as e:
+    try:
+      if fileExists(tmp):
+        removeFile(tmp)
+    except CatchableError:
+      discard
+    stderr.writeLine(entryProgramName() & ": cannot write the answer file " &
+      path.escape & ": " & e.msg)
+    exitImmediately(answerWriteExitCode)
+
+proc entryPrelude*(listJson, runtimeNames: string) =
+  ## The run-time selector of a binary that holds several entries: handles
+  ## ``--entrypoint=list`` and an empty or unknown name. Returns when the
+  ## selected entry is one the dispatcher can run.
   let s = parseSelector(commandLineParams())
   if s.taken > 0:
     if s.name == "list":
-      stdout.write(listJson & "\n")
+      let call = entryCall()
+      checkAnswerOption(call)
+      if call.answerGiven:
+        writeAnswer(call.answerPath, listJson)
+      else:
+        stdout.write(listJson & "\n")
       exitImmediately(0)
-    if s.name != thisBinary:
-      entryUsageError(s.name, "", "", thisBinary)
+    if s.name.len == 0 or s.name notin runtimeNames.split(", "):
+      entryUsageError(s.name, runtimeNames)
+
+proc entryStart*() =
+  ## Called before the selected entry runs: refuses a misplaced answer
+  ## option.
+  checkAnswerOption(entryCall())
 
 proc entryFinish*(code: int) =
   ## Ends the process with an entry's exit code when it is not 0.
   if code != 0:
     quit(code)
 
+proc onEntryExit*(p: proc () {.closure.}) =
+  ## Runs ``p`` when the process exits through ``quit`` (or returns from
+  ## ``main``), not when ``exitImmediately`` ends it.
+  addExitProc(p)
+
 # ---------------------------------------------------------------------------
-# main: the dispatcher.
+# JSON text.
 # ---------------------------------------------------------------------------
 
-proc jsonStr(s: string): string {.compileTime.} =
+func jsonQuote*(s: string): string =
+  ## ``s`` as a JSON string, quotes included.
   result = "\""
   for c in s:
     case c
@@ -449,27 +628,97 @@ proc jsonStr(s: string): string {.compileTime.} =
     else: result.add(c)
   result.add("\"")
 
-proc selectJson(select: set[SelectKind]): string {.compileTime.} =
-  var items: seq[string]
-  for k in SelectKind:
-    if k in select:
-      items.add(jsonStr($k))
-  "[" & items.join(",") & "]"
+# ---------------------------------------------------------------------------
+# main: the dispatcher, the document, the marker.
+# ---------------------------------------------------------------------------
 
-proc entryJson(e: EntryDef): string {.compileTime.} =
-  result = "{\"name\":" & jsonStr(e.name) & ",\"doc\":" & jsonStr(e.doc) &
-    ",\"select\":" & selectJson(e.select)
+proc entryJson(e: EntryDef; withNotes: bool): string {.compileTime.} =
+  result = "{\"name\":" & jsonQuote(e.name) & ",\"doc\":" & jsonQuote(e.doc)
   if e.args.len > 0:
-    result.add(",\"args\":" & jsonStr(e.args))
-  if e.notes.len > 0:
+    result.add(",\"args\":" & jsonQuote(e.args))
+  if withNotes and e.notes.len > 0:
     var items: seq[string]
     for n in e.notes:
-      items.add(jsonStr(n))
-    result.add(",\"entries\":[" & items.join(",") & "]")
+      items.add(jsonQuote(n))
+    result.add(",\"notes\":[" & items.join(",") & "]")
   result.add("}")
 
 proc programNameOf(): string {.compileTime.} =
   querySetting(SingleValueSetting.projectName)
+
+proc describeBinary(entries: seq[EntryDef]; defaultName: string;
+                    withNotes: bool): string {.compileTime.} =
+  ## The ``entrypoints/2`` document of this binary.
+  var listed: seq[string]
+  for e in entries:
+    listed.add(entryJson(e, withNotes))
+  "{\"schema\":\"entrypoints/2\",\"program\":" & jsonQuote(programNameOf()) &
+    ",\"default\":" & jsonQuote(defaultName) &
+    ",\"selector\":" & $multiEntry &
+    ",\"testOnly\":" & $(onlyEntry == "tests") &
+    ",\"answerOption\":" & jsonQuote(answerOption) &
+    ",\"framework\":\"nim-entrypoints\"" &
+    ",\"entries\":[" & listed.join(",") & "]}"
+
+proc cBytes(s: string): string {.compileTime.} =
+  ## ``s`` as a C string literal, every byte that is not a letter or digit
+  ## written as an octal escape, so no byte can end the literal or start a
+  ## trigraph.
+  result = "\""
+  for c in s:
+    if c in {'a'..'z', 'A'..'Z', '0'..'9'}:
+      result.add(c)
+    else:
+      result.add("\\" & toOct(ord(c), 3))
+  result.add("\"")
+
+proc markerCode(document: string): NimNode {.compileTime.} =
+  ## The protocol marker: the document behind ``markerMagic``, as the
+  ## descriptor of an ELF note named ``entrypoints`` (type 1), in a section of
+  ## its own (``entrypoints/marker`` describes the layout).
+  let payload = markerMagic & document
+  let descsz = payload.len + 1                     # with its NUL
+  let padded = (descsz + 3) div 4 * 4
+  if defined(js):
+    let code = "var nimEntrypointsMarker = " & jsonQuote(payload) & ";\n"
+    return nnkPragma.newTree(nnkExprColonExpr.newTree(ident"emit",
+      newLit(code)))
+  let code = """
+#if defined(__ELF__)
+#  define NIM_EP_MARKER_PLACE __attribute__((section(".note.entrypoints"), used, aligned(4)))
+#elif defined(__APPLE__)
+#  define NIM_EP_MARKER_PLACE __attribute__((section("__TEXT,__entrypoints"), used, aligned(4)))
+#elif defined(_MSC_VER)
+#  pragma section(".epmark", read)
+#  define NIM_EP_MARKER_PLACE __declspec(allocate(".epmark"))
+#elif defined(_WIN32)
+#  define NIM_EP_MARKER_PLACE __attribute__((section(".epmark"), used, aligned(4)))
+#else
+#  define NIM_EP_MARKER_PLACE __attribute__((used, aligned(4)))
+#endif
+NIM_EP_MARKER_PLACE static const struct {
+  unsigned int namesz, descsz, type;
+  char name[12];
+  char desc[""" & $padded & """];
+} nimEntrypointsMarker = {12, """ & $descsz & """, 1, "entrypoints", """ &
+    cBytes(payload) & """};
+"""
+  nnkPragma.newTree(nnkExprColonExpr.newTree(ident"emit", newLit(code)))
+
+macro entryPoint*(name: static string; rest: varargs[untyped]): untyped =
+  ## Registers the entry ``name`` and, when this binary holds it, defines
+  ## its body as the procedure the dispatcher calls. See the module
+  ## documentation.
+  let o = entryOptions(rest, "entryPoint")
+  let index = registerEntry(name, o.doc, o.args, o.select, o.answers)
+  if not entryEnabled(name):
+    return newEmptyNode()
+  let p = genSym(nskProc, "entry_" & name.replace('-', '_'))
+  setEntryProc(index, p)
+  result = newStmtList(newProc(name = p, params = [ident"int"], body = o.body,
+    procType = nnkProcDef))
+  if o.answers:
+    result.add(newCall(bindSym"declareAnsweringEntry", newLit(name)))
 
 macro main*(rest: varargs[untyped]): untyped =
   ## The program's ordinary entry. ``main:`` closes the registry and emits
@@ -487,83 +736,65 @@ macro main*(rest: varargs[untyped]): untyped =
     for x in e.expected:
       if x.note notin e.notes:
         error(x.missing)
-  let sel = compileSelected
-  if sel != "" and sel != "main":
-    let i = registryIndex(sel)
-    if i < 0:
-      error("entrypoints: -d:entrypoint=" & sel & ": no such entry; the " &
-        "registered entries are: " & registeredNames())
-    if compileTime notin entryRegistry[i].select:
-      error("entrypoints: entry '" & sel & "' cannot be selected at compile " &
-        "time (its select does not include compileTime)")
+  for n in enabledEntries:
+    if n != "main" and registryIndex(n) < 0:
+      error("entrypoints: -d:entrypoint names '" & n & "': no such entry; " &
+        "the registered entries are: " & registeredNames())
   let mainDef = EntryDef(name: "main", doc: o.doc,
     select: {compileTime, runTime})
 
-  # The list, in registration order, `main` first.
-  var listed: seq[string]
-  var runtimeNames: seq[string] = @["main"]
-  var compileOnlyNames: seq[string]
-  var defaultName = "main"
-  if sel == "" or sel == "main":
-    listed.add(entryJson(mainDef))
-  if sel == "":
-    for e in entryRegistry:
-      listed.add(entryJson(e))
-      if runTime in e.select: runtimeNames.add(e.name)
-      else: compileOnlyNames.add(e.name)
-  elif sel != "main":
-    defaultName = sel
-    listed.add(entryJson(entryRegistry[registryIndex(sel)]))
-  let program = programNameOf()
-  let listJson = "{\"schema\":\"entrypoints/1\",\"program\":" &
-    jsonStr(program) & ",\"default\":" & jsonStr(defaultName) &
-    ",\"entries\":[" & listed.join(",") & "]}"
+  # The binary's entries, `main` first, then in registration order.
+  var held: seq[EntryDef]
+  if "main" in enabledEntries:
+    held.add(mainDef)
+  for e in entryRegistry:
+    if e.name in enabledEntries:
+      held.add(e)
+  var heldNames: seq[string]
+  for e in held:
+    heldNames.add(e.name)
+  let defaultName =
+    if "main" in enabledEntries: "main" else: enabledEntries[0]
+  let listJson = describeBinary(held, defaultName, withNotes = true)
+  let markerJson = describeBinary(held, defaultName, withNotes = false)
   when entrypointsManifestDefine.len > 0:
     writeFile(entrypointsManifestDefine, listJson & "\n")
 
   result = newStmtList()
   let mainProc = genSym(nskProc, "entrypointsMain")
-  if sel == "" or sel == "main":
+  if "main" in enabledEntries:
     result.add newProc(name = mainProc, body = o.body)
   let mainCall = newCall(mainProc)
 
-  var dispatch = newStmtList()
-  if sel == "":
-    var branches = nnkCaseStmt.newTree(
-      newCall(bindSym"selectedEntry"))
+  var dispatch = newStmtList(markerCode(markerJson))
+  if multiEntry:
+    dispatch.add newCall(bindSym"entryPrelude", newLit(listJson),
+      newLit(heldNames.join(", ")))
+    var branches = nnkCaseStmt.newTree(newCall(bindSym"selectedEntry"))
     branches.add nnkOfBranch.newTree(newLit("main"), mainCall)
-    for e in entryRegistry:
-      if runTime in e.select and not e.sym.isNil:
-        branches.add nnkOfBranch.newTree(newLit(e.name),
-          newCall(bindSym"entryFinish", newCall(e.sym)))
+    for e in held:
+      if e.name != "main" and not e.sym.isNil:
+        branches.add nnkOfBranch.newTree(newLit(e.name), newStmtList(
+          newCall(bindSym"entryStart"),
+          newCall(bindSym"entryFinish", newCall(e.sym))))
     branches.add nnkElse.newTree(newCall(bindSym"entryUsageError",
-      newCall(bindSym"selectedEntry"), newLit(runtimeNames.join(", ")),
-      newLit(compileOnlyNames.join(", ")), newLit("")))
-    when runtimeEnabled:
-      dispatch.add newCall(bindSym"entryPrelude", newLit(listJson),
-        newLit(runtimeNames.join(", ")), newLit(compileOnlyNames.join(", ")))
-      dispatch.add branches
-    else:
-      dispatch.add mainCall
-  elif sel == "main":
-    when runtimeEnabled:
-      dispatch.add newCall(bindSym"entryPreludeOne", newLit(sel),
-        newLit(listJson))
+      newCall(bindSym"selectedEntry"), newLit(heldNames.join(", "))))
+    dispatch.add branches
+  elif onlyEntry == "main":
     dispatch.add mainCall
   else:
-    let e = entryRegistry[registryIndex(sel)]
+    # `held[0]`, not a lookup by `onlyEntry`: a compile-time procedure
+    # called with a constant is folded before the registry is filled.
+    let e = held[0]
     if not e.sym.isNil:
-      when runtimeEnabled:
-        dispatch.add newCall(bindSym"entryPreludeOne", newLit(sel),
-          newLit(listJson))
+      dispatch.add newCall(bindSym"entryStart")
       dispatch.add newCall(bindSym"entryFinish", newCall(e.sym))
-  if dispatch.len > 0:
-    result.add nnkWhenStmt.newTree(nnkElifBranch.newTree(
-      ident"isMainModule", dispatch))
+  result.add nnkWhenStmt.newTree(nnkElifBranch.newTree(
+    ident"isMainModule", dispatch))
 
 macro entryMain*(callee: untyped): untyped =
   ## ``main:`` whose body is the call ``callee()``, for a program that
   ## already has its entry as a procedure (nim-testutils' ``programMain``).
   ## The procedure stays defined in every build; it is only called when the
-  ## binary is built for ``main`` or carries every entry.
+  ## binary holds ``main``.
   result = newCall(bindSym"main", newStmtList(newCall(callee)))

@@ -49,6 +49,12 @@ const entrypointsTests = [
     runsCompiler: true),
   EntrypointsTest(source: "tests/test_cs_m14_tests_entry_one_test_build.nim",
     runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_answer_file.nim",
+    runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_duplicate_names.nim",
+    runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_entry_choice.nim",
+    runsCompiler: true),
   EntrypointsTest(source: "tests/test_suite_lists_agree.nim"),
 ]
 
