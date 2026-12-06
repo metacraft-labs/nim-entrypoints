@@ -7,6 +7,16 @@
     flake-parts.follows = "nixos-modules/flake-parts";
     git-hooks.follows = "nixos-modules/git-hooks-nix";
 
+    # The library's one dependency: nim-exec-protocols writes the
+    # Executable Protocol Note every binary with a `main:` block carries,
+    # and the tests read it back with its reader. Its sources only; the
+    # recipes and the tests put them on the Nim path
+    # (`ENTRYPOINTS_EXEC_PROTOCOLS_PATH`).
+    nim-exec-protocols = {
+      url = "github:metacraft-labs/nim-exec-protocols/agents";
+      flake = false;
+    };
+
     # Optional dependency: the modules `entrypoints/clispec` and
     # `entrypoints/describe` import clispec. Its sources only; the tests put
     # them on the Nim path (`ENTRYPOINTS_CLISPEC_PATH`).
@@ -88,8 +98,10 @@
             # The further compilers `just lint` runs its cross-OS check with
             # (see the Justfile); the recipe refuses to run without one.
             ENTRYPOINTS_EXTRA_NIM = "${nimFork}/bin/nim";
-            # Where the tests find the optional dependency and the packages
-            # of the compatibility test (see tests/harness.nim).
+            # Where the recipes and the tests find the library's dependency
+            # (its `src` directory), the optional dependency and the
+            # packages of the compatibility test (see tests/harness.nim).
+            ENTRYPOINTS_EXEC_PROTOCOLS_PATH = "${inputs.nim-exec-protocols}/src";
             ENTRYPOINTS_CLISPEC_PATH = "${inputs.nim-cli-spec}/src";
             ENTRYPOINTS_TESTUTILS_PATH = "${inputs.nim-testutils}";
             ENTRYPOINTS_NIM_PATHS = "${inputs.nim-unittest2}:${inputs.nim-stew}:${inputs.nim-results}";

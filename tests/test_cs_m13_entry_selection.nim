@@ -3,23 +3,26 @@
 ## is compiled with the real Nim and run, many ways.
 ##
 ## * With no define it holds and runs `main` alone. Built with every entry
-##   that can be selected at run time named (`-d:entrypoint=main,tests,...`),
-##   its list names them.
+##   named (`-d:entrypoint=main,tests,...`), its list names them and its
+##   Executable Protocol Note lists the protocols they answer.
 ## * Every entry runs when named at run time in that binary
 ##   (`--entrypoint=<name>`, and the two-word `--entrypoint <name>`), and
 ##   when the binary is built for it alone (`-d:entrypoint=<name>`, the
 ##   arguments then bare), each time doing its own work: the tests list,
 ##   run all, run one by name and fail the process when a test fails; the
 ##   self-description entries print a completion answer, a script, the help
-##   JSON and the configuration keys; the fuzz entry reads its input from
-##   standard input or a file and aborts on a failing input.
+##   JSON and the configuration file's JSON Schema, by name and as their
+##   protocols (`--exec-protocol=help-json/1`, ...), and exit 64 on
+##   arguments they do not take (the completion request excepted, which
+##   always exits 0); the fuzz entry reads its input from standard input or
+##   a file and aborts on a failing input.
 ## * The run-time selector is in no help screen, no completion answer and no
 ##   script (it is an internal parameter of the clispec description), is
 ##   listed as internal by the machine-readable help, and still works when
 ##   given anywhere but first: it fills the configuration field.
 ## * A binary built for one entry holds no code of the others: marker strings
 ##   that only the other entries print are absent from the binary, and its
-##   protocol marker names that entry alone. `-d:entrypointRuntime=off`
+##   note lists that entry's protocol alone. `-d:entrypointRuntime=off`
 ##   builds `main` alone, without the selector.
 ## * Negative controls: an unknown entry (at run time and at compile time)
 ##   fails with an error naming the entries that exist, an entry the binary
@@ -29,23 +32,22 @@
 ##
 ## Nothing is mocked: the compiler and the fixture binaries run for real.
 
-import std/[json, os, sets, strutils, unittest]
+import std/[algorithm, json, os, sets, strutils, unittest]
 
 import harness
-import ../src/entrypoints/marker
 
 const
   fixture = testsDir / "fixtures" / "selection" / "fixture.nim"
-  entryNames = ["tests", "complete", "completion", "help-json",
-    "config-schema", "fuzz-len", "compile-only"]
-    ## The fixture's entries, in the order the fixture registers them (the
-    ## tests library first, then the describe entries, then the fixture's own).
   runtimeEntries = ["tests", "complete", "completion", "help-json",
     "config-schema", "fuzz-len"]
-    ## The entries a binary that holds several can select among: all but
-    ## the one that needs a binary of its own.
+    ## The entries the binary that holds several is built with: all but
+    ## the fixture's `compile-only`, which is built alone.
   allEntries = ["main", "tests", "complete", "completion", "help-json",
     "config-schema", "fuzz-len", "compile-only"]
+  protocolOf = [("tests", "test/1"), ("complete", "complete-request/1"),
+    ("completion", "completion-script/1"), ("help-json", "help-json/1"),
+    ("config-schema", "config-schema/1")]
+    ## The protocol each entry that answers one answers.
 
 var built: HashSet[string]
 
@@ -81,21 +83,20 @@ proc runWith(exe: string; args: seq[string]; input = "";
 proc run(exe: string; args: varargs[string]): RunResult =
   runWith(exe, @args)
 
-proc markerEntries(exe: string): seq[string] =
-  ## The entries the binary's protocol marker names (read from the file).
-  let m = readMarker(exe)
-  require m.document.len > 0
-  for e in parseJson(m.document)["entries"]:
-    result.add(e["name"].getStr)
+proc protocolsOf(entries: openArray[string]): seq[string] =
+  ## The ids a binary holding `entries` answers, as the reader sorts them.
+  for (entry, id) in protocolOf:
+    if entry in entries:
+      result.add(id)
+  result.sort()
 
-proc listOf(exe: string): JsonNode =
-  let r = run(exe, "--entrypoint=list")
-  require r.code == 0
-  parseJson(r.output)
-
-proc entryNamesIn(list: JsonNode): seq[string] =
-  for e in list["entries"]:
-    result.add(e["name"].getStr)
+proc entryNamesIn(list: string): seq[string] =
+  ## The entries `--entrypoint=list` prints, in its order.
+  # The first line is the header; each entry's paragraph starts with
+  # `<name>: <doc>`, its other lines are indented.
+  for line in list.splitLines()[1 .. ^1]:
+    if line.len > 0 and line[0] in {'a'..'z'} and ": " in line:
+      result.add(line[0 ..< line.find(": ")])
 
 suite "test_cs_m13_entry_selection":
 
@@ -113,59 +114,34 @@ suite "test_cs_m13_entry_selection":
     # clispec description takes it as its internal parameter
     let r3 = run(defaultBinary(), "--entrypoint=tests")
     check r3.output == "MAINMARKER verbose=false selector=[tests]\n"
-    check markerEntries(defaultBinary()) == @["main"]
+    check noteDocuments(defaultBinary()) == 1
+    check noteIds(defaultBinary()).len == 0
     for marker in ["TESTMARKER", "FUZZMARKER", "COMPILEONLYMARKER",
-                   "entrypoints-config/1"]:
+                   "json-schema.org/draft/2020-12"]:
       check not binaryHolds("fx_default", marker)
 
   test "the list names every entry of the binary, main first":
-    let list = listOf(allBinary())
-    check list["schema"].getStr == "entrypoints/2"
-    check list["program"].getStr == "fixture"
-    check list["default"].getStr == "main"
-    check list["selector"].getBool
-    check not list["testOnly"].getBool
-    check entryNamesIn(list) == @["main"] & @runtimeEntries
-    for e in list["entries"]:
-      check e["doc"].getStr.len > 0
-      check not e.hasKey("select")
-    # the tests entry lists its tests; the others carry no contributions
-    var testsEntry: JsonNode
-    for e in list["entries"]:
-      if e["name"].getStr == "tests":
-        testsEntry = e
-      else:
-        check not e.hasKey("notes")
-    check testsEntry["notes"] ==
-      %*["passes", "also-passes", "fails-when-asked"]
-    check testsEntry["args"].getStr.len > 0
-    # listing runs nothing
     let r = run(allBinary(), "--entrypoint=list")
-    check "MAINMARKER" notin r.output and r.errors == ""
+    check r.code == 0
+    check r.errors == ""
+    check "MAINMARKER" notin r.output          # listing runs nothing
+    let list = r.output
+    check entryNamesIn(list) == @["main"] & @runtimeEntries
+    for (entry, id) in protocolOf:
+      check ("\n" & entry & ": ") in list
+      check ("  protocol: " & id & "\n") in list
+    # the tests entry lists its tests by their qualified names
+    for name in ["passes", "also-passes", "fails-when-asked"]:
+      check ("\n  " & qualifiedIn("selection/fixture", name) & "\n") in list
+    check "fuzz the input length" in list
 
-  test "the manifest the compiler writes is the list the binary prints":
-    let manifest = scratchRoot / "fx_manifest.json"
-    createDir(scratchRoot)
-    if fileExists(manifest):
-      removeFile(manifest)
-    let exe = build("fx_manifest", "-d:entrypoint=main," &
-      runtimeEntries.join(","), "-d:entrypointsManifest=" & manifest)
-    check fileExists(manifest)
-    let written = parseJson(readFile(manifest))
-    check written == listOf(exe)
-    check written == listOf(allBinary())
-    check entryNamesIn(written) == @["main"] & @runtimeEntries
-    # a binary built for one entry writes that entry's manifest
-    let one = scratchRoot / "fx_manifest_tests.json"
-    if fileExists(one):
-      removeFile(one)
-    discard build("fx_manifest_fuzz", "-d:entrypoint=fuzz-len",
-      "-d:entrypointsManifest=" & one)
-    let oneDoc = parseJson(readFile(one))
-    check entryNamesIn(oneDoc) == @["fuzz-len"]
-    check oneDoc["default"].getStr == "fuzz-len"
-    check oneDoc["entries"][0]["doc"].getStr == "fuzz the input length"
-    check not oneDoc["selector"].getBool
+  test "the note lists the protocols of the entries the binary holds":
+    check noteIds(allBinary()) == protocolsOf(runtimeEntries)
+    check noteIds(allBinary()) == @["complete-request/1",
+      "completion-script/1", "config-schema/1", "help-json/1", "test/1"]
+    for entry in allEntries:
+      checkpoint(entry)
+      check noteIds(compileTimeBinary(entry)) == protocolsOf([entry])
 
   test "at run time each entry does its own work":
     let exe = allBinary()
@@ -182,7 +158,9 @@ suite "test_cs_m13_entry_selection":
     # tests: list (nothing runs)
     r = run(exe, "--entrypoint=tests", "--list")
     check r.code == 0
-    check r.output == "passes\nalso-passes\nfails-when-asked\n"
+    check r.output == "#1 " & qualifiedIn("selection/fixture", "passes") &
+      "\n#2 " & qualifiedIn("selection/fixture", "also-passes") &
+      "\n#3 " & qualifiedIn("selection/fixture", "fails-when-asked") & "\n"
     # tests: run one by name
     r = run(exe, "--entrypoint=tests", "--run=also-passes")
     check r.code == 0
@@ -197,13 +175,14 @@ suite "test_cs_m13_entry_selection":
     r = run(exe, "--entrypoint=completion", "zsh")
     check r.code == 0
     check "_clispec_complete_fx" in r.output
-    check "--entrypoint=complete" in r.output
+    check "--exec-protocol=complete-request/1" in r.output
     r = run(exe, "--entrypoint=help-json", "run")
     check r.code == 0
     check parseJson(r.output)["command"]["path"] == %*["run"]
     r = run(exe, "--entrypoint=config-schema")
     check r.code == 0
-    check parseJson(r.output)["schema"].getStr == "entrypoints-config/1"
+    check parseJson(r.output)["$schema"].getStr ==
+      "https://json-schema.org/draft/2020-12/schema"
     # the fuzz entry: input on standard input, then in a file
     r = runWith(exe, @["--entrypoint=fuzz-len"], input = "abc\n")
     check r.code == 0 and "FUZZMARKER input of 3 bytes" in r.output
@@ -253,28 +232,24 @@ suite "test_cs_m13_entry_selection":
     check parseJson(r.output)["schema"].getStr == "clispec-help/1"
     r = run(compileTimeBinary("config-schema"))
     check r.code == 0
-    check parseJson(r.output)["program"].getStr == "fx"
+    check parseJson(r.output)["$id"].getStr == "fx.config.v1"
     r = runWith(compileTimeBinary("fuzz-len"), @[], input = "ab")
     check r.code == 0 and "FUZZMARKER input of 2 bytes" in r.output
     r = run(compileTimeBinary("compile-only"))
     check r.code == 0 and r.output == "COMPILEONLYMARKER\n"
 
-  test "a binary built for one entry names that entry and holds no other":
-    for entry in allEntries:
-      let exe = compileTimeBinary(entry)
-      # its marker, read from the file, names that entry alone
-      let doc = parseJson(readMarker(exe).document)
-      check doc["default"].getStr == entry
-      check not doc["selector"].getBool
-      check entryNamesIn(doc) == @[entry]
+  test "a binary built for one entry answers that entry's protocol and holds no other":
     # the markers each entry's code alone holds
     const markers = [
       ("main", "MAINMARKER"), ("tests", "TESTMARKER"),
       ("fuzz-len", "FUZZMARKER"), ("compile-only", "COMPILEONLYMARKER"),
-      ("config-schema", "entrypoints-config/1"),
+      ("config-schema", "json-schema.org/draft/2020-12"),
       ("completion", "_clispec_complete_"),
-      ("complete", "answer a shell's completion request"),
-      ("help-json", "print the machine-readable help")]
+      # The two below are procedure names, which the binary holds (the
+      # symbol table, and the frame names of stack traces) exactly when the
+      # procedure is compiled in.
+      ("complete", "completionReply"),
+      ("help-json", "helpJson")]
     for entry in allEntries:
       let name = "fx_ct_" & entry
       discard compileTimeBinary(entry)
@@ -302,9 +277,8 @@ suite "test_cs_m13_entry_selection":
     check r.code == 0
     check r.output == "MAINMARKER verbose=false selector=[tests]\n"
     r = run(exe, "--entrypoint=list")
-    check "entrypoints/2" notin r.output
     check r.output == "MAINMARKER verbose=false selector=[list]\n"
-    check markerEntries(exe) == @["main"]
+    check noteIds(exe).len == 0
     # The selector's error path, `entryUsageError`, is detected by its name,
     # which the binary holds as data (the symbol table, and the procedure's
     # frame name for stack traces) exactly when the procedure is compiled in.
@@ -339,7 +313,8 @@ suite "test_cs_m13_entry_selection":
     for shell in ["bash", "zsh", "fish", "powershell"]:
       let script = run(exe, "--entrypoint=completion", shell).output
       check script.len > 0
-      check script.count("entrypoint") == script.count("--entrypoint=complete")
+      check "entrypoint" notin script
+      check "--exec-protocol=complete-request/1" in script
     # the machine-readable help lists it, marked internal, and nothing else
     # about it is hidden
     for path in [@[], @["run"]]:
@@ -398,33 +373,6 @@ suite "test_cs_m13_entry_selection":
     # the same fixture builds when the name is a real one (the control)
     check fileExists(compileTimeBinary("tests"))
 
-  test "negative: an entry that is not selectable at compile time is refused":
-    # a binary's entries are named at compile time, so a runtime-only entry
-    # cannot be in one: alone or beside main
-    let src = scratchRoot / "runtime_only.nim"
-    createDir(scratchRoot)
-    writeFile(src, """
-import entrypoints
-entryPoint "late", select = {runTime}:
-  echo "LATE"
-entryPoint "both":
-  echo "BOTH"
-main:
-  echo "MAIN"
-""")
-    for flag in ["-d:entrypoint=late", "-d:entrypoint=main,late"]:
-      let bad = compileProgram(src, "fx_runtime_only_bad", [flag],
-        [repoDir / "src"])
-      check bad.code != 0
-      check "cannot be named in -d:entrypoint" in bad.output & bad.errors
-      check "'late'" in bad.output & bad.errors
-    # the control: an entry that allows both is selected at run time
-    let good = compileProgram(src, "fx_runtime_only_good",
-      ["-d:entrypoint=main,both"], [repoDir / "src"])
-    check good.code == 0
-    check run(binaryOf("fx_runtime_only_good"), "--entrypoint=both").output ==
-      "BOTH\n"
-
   test "negative: an entry registered after main: is a compile error":
     let src = scratchRoot / "late_entry.nim"
     createDir(scratchRoot)
@@ -446,7 +394,7 @@ entryPoint "late":
     createDir(scratchRoot)
     writeFile(src, """
 import entrypoints
-entryPoint "broken", select = {compileTime}:
+entryPoint "broken":
   let x: int = "not an int"
   echo undeclaredName
 entryPoint "fine":
@@ -467,3 +415,59 @@ main:
       ["-d:entrypoint=broken"], [repoDir / "src"])
     check bad.code != 0
     check "type mismatch" in bad.output & bad.errors
+
+  test "the self-description entries answer their protocols":
+    let exe = allBinary()
+    var r = run(exe, "--exec-protocol=complete-request/1", "zsh", "run",
+      "--ver")
+    check r.code == 0
+    check r.output == "--verbose\tTalk more\n"
+    r = run(exe, "--exec-protocol=completion-script/1", "fish")
+    check r.code == 0
+    check "--exec-protocol=complete-request/1" in r.output
+    r = run(exe, "--exec-protocol=help-json/1", "run")
+    check r.code == 0
+    check parseJson(r.output)["schema"].getStr == "clispec-help/1"
+    check parseJson(r.output)["command"]["path"] == %*["run"]
+    r = run(exe, "--exec-protocol=config-schema/1")
+    check r.code == 0
+    let schema = parseJson(r.output)
+    check schema["$schema"].getStr ==
+      "https://json-schema.org/draft/2020-12/schema"
+    check schema["$id"].getStr == "fx.config.v1"
+    check not schema.hasKey("schema")
+    check schema["type"].getStr == "object"
+    check schema["additionalProperties"] == %false
+    let props = schema["properties"]
+    check props["verbose"] == %*{"type": "boolean", "description": "Talk more"}
+    check props["build"]["type"].getStr == "object"
+    check props["build"]["additionalProperties"] == %false
+    check props["build"]["properties"]["jobs"] == %*{"type": "integer",
+      "default": 4, "description": "Parallel jobs"}
+    check props["build"]["properties"]["mode"] == %*{"type": "string",
+      "enum": ["fast", "slow"], "default": "fast",
+      "description": "How to build"}
+    check props["tags"] == %*{"type": "array", "items": {"type": "string"},
+      "description": "Tags to apply"}
+    check props["schema"]["const"].getStr == "fx.config.v1"
+    check not props.hasKey("entrypoint")
+    check "required" notin $schema
+
+  test "negative: the self-description protocols refuse arguments they do not take":
+    let exe = allBinary()
+    for args in [@["--exec-protocol=config-schema/1", "x"],
+                 @["--entrypoint=config-schema", "x"],
+                 @["--exec-protocol=completion-script/1"],
+                 @["--exec-protocol=completion-script/1", "zsh", "bash"],
+                 @["--exec-protocol=completion-script/1", "tcsh"],
+                 @["--exec-protocol=help-json/1", "nonesuch"]]:
+      let r = runWith(exe, args)
+      check r.code == 64
+      check r.output == ""
+    # a completion request never fails: an unknown shell gets no answer
+    let r = run(exe, "--exec-protocol=complete-request/1", "tcsh", "x")
+    check r.code == 0
+    check r.output == ""
+    # the controls
+    check run(exe, "--exec-protocol=config-schema/1").code == 0
+    check run(exe, "--exec-protocol=completion-script/1", "PWSH").code == 0

@@ -23,11 +23,15 @@
 ##     `ENTRYPOINTS_CLISPEC_PATH` (the dev shell sets it).
 ##   * `format` runs `nimpretty` when it is available.
 ##
-## The library needs nothing but the compiler and the standard library. The
-## tests also need clispec (`ENTRYPOINTS_CLISPEC_PATH`) and, for the
-## nim-testutils compatibility test, nim-testutils with unittest2, stew and
-## results (`ENTRYPOINTS_TESTUTILS_PATH`, `ENTRYPOINTS_NIM_PATHS`); the dev
-## shell provides all of them, and the tests fail when one is missing.
+## The library needs the compiler, the standard library and one package,
+## nim-exec-protocols, which writes the Executable Protocol Note into every
+## binary and whose reader the tests use: its `src` directory is
+## `ENTRYPOINTS_EXEC_PROTOCOLS_PATH`, else a checkout of nim-exec-protocols
+## beside this one, and every recipe refuses to run without it. The tests
+## also need clispec (`ENTRYPOINTS_CLISPEC_PATH`) and, for the nim-testutils
+## compatibility test, nim-testutils with unittest2, stew and results
+## (`ENTRYPOINTS_TESTUTILS_PATH`, `ENTRYPOINTS_NIM_PATHS`); the dev shell
+## provides all of them, and the tests fail when one is missing.
 ##
 ## Hermetic flags (`--skipParentCfg --skipUserCfg`) are baked into `nim-flags`
 ## so every invocation gets the same isolation. That switches off
@@ -40,15 +44,20 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 alias t := test
 alias fmt := format
 
-src-paths := "--path:src"
+# The library's dependency (see the header).
+exec-protocols := env_var_or_default("ENTRYPOINTS_EXEC_PROTOCOLS_PATH", justfile_directory() / ".." / "nim-exec-protocols" / "src")
+src-paths := "--path:src --path:" + exec-protocols
+# Refuses to go on when the dependency is not where `exec-protocols` says.
+require-deps := 'if [[ ! -f "' + exec-protocols + '/exec_protocols.nim" ]]; then echo "nim-exec-protocols is not at ' + exec-protocols + '; set ENTRYPOINTS_EXEC_PROTOCOLS_PATH to its src directory, or run inside the dev shell (nix develop), which sets it" >&2; exit 1; fi'
 nim-flags := "--skipParentCfg --skipUserCfg --hints:off"
 nimcache := ".nimcache"
-tests := "test_cs_m13_entry_selection test_cs_m13_testutils_compatible test_cs_m14_tests_entry_exact_run test_cs_m14_tests_entry_one_test_build test_cs_m14_r12_answer_file test_cs_m14_r12_duplicate_names test_cs_m14_r12_entry_choice test_suite_lists_agree"
+tests := "test_cs_m13_entry_selection test_cs_m13_testutils_compatible test_cs_m14_tests_entry_exact_run test_cs_m14_tests_entry_one_test_build test_cs_m14_r12_entry_choice test_cs_m14_r12_protocol_dispatch test_cs_m14_r12_test_names test_cs_m14_r12_test_protocol test_suite_lists_agree"
 
 # Compile every test module without running it.
 build:
     #!/usr/bin/env bash
     set -euo pipefail
+    {{require-deps}}
     mkdir -p test-logs
     : > test-logs/build.log
     for t in {{tests}}; do
@@ -60,6 +69,7 @@ build:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
+    {{require-deps}}
     mkdir -p test-logs
     : > test-logs/test.log
     for t in {{tests}}; do
@@ -71,6 +81,7 @@ test:
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
+    {{require-deps}}
     mkdir -p test-logs
     : > test-logs/lint.log
     if [[ -z "${ENTRYPOINTS_CLISPEC_PATH:-}" ]]; then
@@ -81,7 +92,7 @@ lint:
       exit 1
     fi
     clispec="--path:${ENTRYPOINTS_CLISPEC_PATH}"
-    library="src/entrypoints.nim src/entrypoints/tests.nim src/entrypoints/fuzz.nim src/entrypoints/marker.nim src/entrypoints/clispec.nim src/entrypoints/describe.nim compat/testutils/moduletests.nim compat/testutils/fuzzing.nim"
+    library="src/entrypoints.nim src/entrypoints/tests.nim src/entrypoints/fuzz.nim src/entrypoints/clispec.nim src/entrypoints/describe.nim compat/testutils/moduletests.nim compat/testutils/fuzzing.nim"
     n=0
     for m in $library; do
       n=$((n + 1))

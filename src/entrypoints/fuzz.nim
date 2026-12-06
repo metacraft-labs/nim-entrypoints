@@ -32,14 +32,14 @@
 ##   over the fuzzer's buffer) and ``LLVMFuzzerInitialize``, which starts the
 ##   Nim runtime and runs ``init``. libFuzzer's own ``main`` calls them, so the
 ##   binary has no entry dispatcher. ``-d:llvmFuzzer`` without
-##   ``-d:entrypoint=`` for a fuzz entry is an error: a harness replaces the
-##   program's ``main``.
+##   ``-d:entrypoint=`` for a fuzz entry is an error, and so is a list that
+##   names other entries beside it: a harness replaces the program's
+##   ``main``.
 ## * ``-d:honggfuzz`` with ``-d:llvmFuzzer`` selects honggfuzz's use of the same
 ##   exports.
 ##
-## A binary's fuzz entries are in its description with every other entry (the
-## manifest and the marker, see ``entrypoints``), so a tool finds the targets
-## of a binary without running it.
+## A binary's fuzz entries are listed with every other entry by
+## ``--entrypoint=list`` (in a binary that holds several entries).
 
 import std/[macros, strutils]
 when not (defined(llvmFuzzer) and not defined(honggfuzz)):
@@ -147,26 +147,38 @@ macro fuzzTarget*(name: static string; rest: varargs[untyped]): untyped =
   ## Declares the fuzz target ``name`` (the entry ``fuzz-<name>``); see the
   ## module documentation.
   let o = entryOptions(rest, "fuzzTarget")
+  if o.protocol.len > 0:
+    error("entrypoints: fuzzTarget answers no protocol; it takes doc and args")
   let entryName = "fuzz-" & name
   let (init, test) = splitFuzzBody(o.body)
   when defined(llvmFuzzer):
     discard registerEntry(entryName,
       if o.doc.len > 0: o.doc else: "fuzz target " & name & " (libFuzzer)",
-      o.args, {compileTime})
+      o.args)
     if entryEnabled(entryName):
-      # `registerEntry` has refused a list of several entries: the harness
-      # replaces the program's main.
+      if multiEntry:
+        error("entrypoints: -d:llvmFuzzer builds a libFuzzer harness, " &
+          "which replaces the program's main and its dispatcher, so " &
+          entryName & " must be the binary's only entry: " &
+          "-d:entrypoint=" & entryName)
       result = llvmHarness(init, test)
-    elif onlyEntry == "main":
-      error("entrypoints: -d:llvmFuzzer builds a libFuzzer harness, which " &
-        "replaces the program's main: pick the target with " &
-        "-d:entrypoint=" & entryName)
     else:
+      var targetNamed = false
+      for e in enabledEntries:
+        if e.startsWith("fuzz-"):
+          targetNamed = true
+      if not targetNamed:
+        # Neither this target nor another one: the build would hold no
+        # harness, only entries libFuzzer's own `main` never calls.
+        error("entrypoints: -d:llvmFuzzer builds a libFuzzer harness, which " &
+          "replaces the program's main: pick the target with " &
+          "-d:entrypoint=" & entryName)
+      # Another target is the harness; this one leaves no code.
       result = newEmptyNode()
   else:
     let doc = if o.doc.len > 0: o.doc else: "fuzz target " & name
     let args = if o.args.len > 0: o.args else: "[<input file>]"
-    let index = registerEntry(entryName, doc, args, o.select)
+    let index = registerEntry(entryName, doc, args)
     if not entryEnabled(entryName):
       return newEmptyNode()
     let p = genSym(nskProc, "fuzz_" & name.replace('-', '_'))

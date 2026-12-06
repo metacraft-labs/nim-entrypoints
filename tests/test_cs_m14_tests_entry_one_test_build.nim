@@ -35,7 +35,7 @@
 ## Nothing is mocked: the compiler is the one running this test
 ## (`tests/harness.nim`).
 
-import std/[json, os, strutils, unittest]
+import std/[os, strutils, unittest]
 
 import harness
 
@@ -102,12 +102,26 @@ proc variant(name: string; replacements: openArray[(string, string)]):
   result = dir / "suite.nim"
   writeFile(result, text)
 
+proc q(name: string): string = qualifiedIn("one_test/suite", name)
+
+proc listed(names: openArray[string]): string =
+  ## What `--list` prints for these tests (short names), in this order.
+  for i, n in names:
+    result.add("#" & $(i + 1) & " " & q(n) & "\n")
+
 proc testsEntryNotes(exe: string): seq[string] =
-  let list = parseJson(run(exe, "--entrypoint=list").output)
-  for e in list["entries"]:
-    if e["name"].getStr == "tests":
-      for n in e["notes"]:
-        result.add(n.getStr)
+  ## The tests entry's notes in `--entrypoint=list`: its lines below
+  ## `tests:` other than the protocol and the arguments.
+  let text = run(exe, "--entrypoint=list").output
+  var inTests = false
+  for line in text.splitLines():
+    if line.startsWith("tests:"):
+      inTests = true
+    elif not line.startsWith("  "):
+      inTests = false
+    elif inTests and not line.startsWith("  protocol:") and
+        not line.startsWith("  arguments:"):
+      result.add(line.strip())
 
 suite "test_cs_m14_tests_entry_one_test_build":
 
@@ -118,13 +132,12 @@ suite "test_cs_m14_tests_entry_one_test_build":
       mainMarker]
     let fullList = run(full, "--entrypoint=tests", "--list")
     check fullList.code == 0
-    check fullList.output == (caseNames & @["block::framework"]).join("\n") &
-      "\n"
+    check fullList.output == listed(caseNames & @["block::framework"])
     # `--list-test-cases`: the testCases alone, the names a one-test build
     # can be made for; and nothing ran, the tests: block included.
     let casesList = run(full, "--entrypoint=tests", "--list-test-cases")
     check casesList.code == 0
-    check casesList.output == caseNames.join("\n") & "\n"
+    check casesList.output == listed(caseNames)
 
     for i, name in caseNames:
       let label = "one_only_" & $i
@@ -132,8 +145,8 @@ suite "test_cs_m14_tests_entry_one_test_build":
       check heldMarkers(label) == @[caseMarkers[i], mainMarker]
       let listed = run(exe, "--entrypoint=tests", "--list")
       check listed.code == 0
-      check listed.output == name & "\n"
-      check testsEntryNotes(exe) == @[name]
+      check listed.output == "#1 " & q(name) & "\n"
+      check testsEntryNotes(exe) == @[q(name)]
       let all = run(exe, "--entrypoint=tests")
       check all.code == 0
       check all.ranMarkers == @[caseMarkers[i]]
@@ -157,8 +170,12 @@ suite "test_cs_m14_tests_entry_one_test_build":
     let r = run(alone)
     check r.code == 0
     check r.ranMarkers == @[caseMarkers[1]]
-    check run(alone, "--list").output == "beta\n"
-    check run(alone, "--list-test-cases").output == "beta\n"
+    check run(alone, "--list").output == "#1 " & q("beta") & "\n"
+    check run(alone, "--list-test-cases").output == "#1 " & q("beta") & "\n"
+    # the define takes the qualified name too
+    let byQualified = mustBuild("one_alone_q", fixture, "-d:entrypoint=tests",
+      "-d:entrypointsTest=" & q("gamma"))
+    check run(byQualified).ranMarkers == @[caseMarkers[2]]
 
   test "an edit of one test's body leaves the other tests' binaries alone":
     # Each binary is built from one source path into one place, then rebuilt

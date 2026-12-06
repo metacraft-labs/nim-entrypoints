@@ -2653,6 +2653,23 @@
         "type": "github"
       }
     },
+    "nim-exec-protocols": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796553920,
+        "narHash": "sha256-P/IzYb0JDuSgz4wfFztdwobCIP0xVwPjP1ZsA+QBrVs=",
+        "owner": "metacraft-labs",
+        "repo": "nim-exec-protocols",
+        "rev": "13b0d78cf63441a8a20026deedc26a40cfcd94c0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "metacraft-labs",
+        "ref": "agents",
+        "repo": "nim-exec-protocols",
+        "type": "github"
+      }
+    },
     "nim-fork-src": {
       "flake": false,
       "locked": {
@@ -4895,6 +4912,7 @@
           "git-hooks-nix"
         ],
         "nim-cli-spec": "nim-cli-spec",
+        "nim-exec-protocols": "nim-exec-protocols",
         "nim-results": "nim-results",
         "nim-stew": "nim-stew",
         "nim-testutils": "nim-testutils",

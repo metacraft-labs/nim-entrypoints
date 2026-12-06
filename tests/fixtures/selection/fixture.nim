@@ -10,7 +10,12 @@ import entrypoints/[clispec, tests, fuzz, describe]
 
 cliProgramWithEntryPoint(Fx, "fx"):
   help "A fixture program"
+  configSchema "fx.config.v1"
   boolFlag verbose is bool, help = "Talk more"
+  flag jobs is int, default = 4, key = "build.jobs", help = "Parallel jobs"
+  flag mode is string, default = "fast", values = ["fast", "slow"],
+    key = "build.mode", help = "How to build"
+  flag tags is seq[string], key = "tags", help = "Tags to apply"
   subcmd "run", help = "Run something":
     pos what is string, required = false, help = "What to run"
   call(help = "Run with the defaults"):
@@ -35,8 +40,7 @@ fuzzTarget "len", doc = "fuzz the input length":
   echo "FUZZMARKER input of ", payload.len, " bytes"
   doAssert payload.len < 4, "FUZZMARKER input too long"
 
-entryPoint "compile-only", doc = "an entry that needs its own binary",
-           select = {compileTime}:
+entryPoint "compile-only", doc = "an entry built into a binary of its own":
   echo "COMPILEONLYMARKER"
 
 main:

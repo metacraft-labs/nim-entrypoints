@@ -1,7 +1,7 @@
-## test_cs_m14_tests_entry_exact_run: `--entrypoint=tests --run-exact=<name>`
-## selects exactly the test `--list` printed as `<name>`, never as a pattern,
-## and test names fit on one line. This is the form a build tool uses when it
-## lists a binary's tests and then runs each by the name it read.
+## test_cs_m14_tests_entry_exact_run: `--entrypoint=tests --run-exact=<test>`
+## selects exactly the test its name names (a short or qualified name, as
+## `--list` gives it), never as a pattern, and test names fit on one line.
+## `test/1` selects the same way; this test uses the person's form.
 ##
 ## Two fixtures (`tests/fixtures/exact/`) are compiled with the real Nim and
 ## run, each built with `main` and the tests (`-d:entrypoint=main,tests`,
@@ -22,18 +22,21 @@
 ## Checked:
 ##
 ## * A name that contains `*` or `?` selects that test alone, in both
-##   fixtures and both builds; every listed name selects exactly itself.
+##   fixtures and both builds; every listed name selects exactly itself (a
+##   block's tests by their qualified names: `a*b` is two short names
+##   there).
 ##   The tests the listing cannot name run without `--run-exact` and never
 ##   under it, and the helper call is neither listed nor guarded.
 ## * An unknown exact name exits 64 and names the problem and the tests, and
 ##   runs nothing: a name that is not listed, and a pattern that `--run`
 ##   would accept. `--run-exact` together with `--run` exits 64 too.
-## * The list document (`entrypoints/2`) names `--run-exact` in the tests
-##   entry's `args`, and its `notes` are the names `--list` prints.
+## * `--entrypoint=list` names `--run-exact` in the tests entry's arguments,
+##   and its notes are the qualified names `--list` prints.
 ## * One-line names: a `testCase` whose name holds a line break stops the
 ##   compile, in a build that carries the tests and in one that drops them;
 ##   a framework test with such a name makes `--list` exit 70 and print
 ##   nothing on standard output, and is not selectable by `--run-exact`.
+## * An ambiguous short name (`a*b` in the blocks fixture) exits 64.
 ## * Negative controls: `--run=` with the same names selects every match
 ##   (`a*b` runs `a*b` and `aXb`), so the fixtures can tell a pattern from an
 ##   exact name; and without the line-break test the blocks fixture lists
@@ -43,7 +46,7 @@
 ## ones (`tests/harness.nim` finds them, and the test fails when one is
 ## missing).
 
-import std/[json, os, sets, strutils, unittest]
+import std/[os, sets, strutils, unittest]
 
 import harness
 
@@ -51,11 +54,21 @@ const
   fixtures = testsDir / "fixtures" / "exact"
   compat = repoDir / "compat"
   caseNames = ["a*b", "aXb", "a?c", "abc"]
+    ## Short names; each is unique in its fixture.
   caseMarkers = ["EXACTMARKER star", "EXACTMARKER x", "EXACTMARKER question",
     "EXACTMARKER abc"]
-  blockNames = ["s::a*b", "s::aXb", "a*b"]
+  blockShort = ["s::a*b", "s::aXb", "a*b"]
+    ## The block tests as `suite::test`, below the module's qualifier.
   blockMarkers = ["BLOCKMARKER star", "BLOCKMARKER x", "BLOCKMARKER top star"]
   unlistedMarkers = ["BLOCKMARKER unlisted", "BLOCKMARKER qualified"]
+
+proc caseQ(name: string): string = qualifiedIn("exact/cases", name)
+proc blockQ(name: string): string = qualifiedIn("exact/blocks", name)
+
+proc listed(qualified: openArray[string]): string =
+  ## What the person's `--list` prints for these tests, in this order.
+  for i, n in qualified:
+    result.add("#" & $(i + 1) & " " & n & "\n")
 
 var built: HashSet[string]
 
@@ -102,32 +115,29 @@ proc blocksBinaries(): seq[(string, seq[string])] =
 suite "test_cs_m14_tests_entry_exact_run":
 
   test "--list prints the names --run-exact takes, and the list agrees":
+    var caseQs, blockQs: seq[string]
+    for n in caseNames: caseQs.add(caseQ(n))
+    for n in blockShort: blockQs.add(blockQ(n))
     for (exe, sel) in casesBinaries():
       let r = run(exe, sel & @["--list"])
       check r.code == 0
-      check r.output == caseNames.join("\n") & "\n"
+      check r.output == listed(caseQs)
     let blocks = blocksBinaries()
     let blocksList = run(blocks[0][0], "--entrypoint=tests", "--list")
     check blocksList.code == 0
-    check blocksList.output == blockNames.join("\n") & "\n"
+    check blocksList.output == listed(blockQs)
     # A binary built for the tests alone lists without running its `tests:`
-    # blocks (they are guarded, as in a binary that also holds main), so the
-    # names are all of standard output.
+    # blocks (they run only when tests run), so the names are all of
+    # standard output.
     let early = run(blocks[1][0], "--list")
     check early.code == 0
-    check early.output == blockNames.join("\n") & "\n"
-    let list = parseJson(run(binaryOf("ex_cases"), "--entrypoint=list").output)
-    var testsEntry: JsonNode
-    for e in list["entries"]:
-      if e["name"].getStr == "tests":
-        testsEntry = e
-    require testsEntry != nil
-    check "--run-exact=<name>" in testsEntry["args"].getStr
-    check "--run=<name>" in testsEntry["args"].getStr
-    var listed: seq[string]
-    for n in testsEntry["notes"]:
-      listed.add(n.getStr)
-    check listed == @caseNames
+    check early.output == listed(blockQs)
+    let list = run(binaryOf("ex_cases"), "--entrypoint=list").output
+    check "--run-exact=<test>" in list
+    check "--run=<pattern>" in list
+    let notes = list[list.find("\ntests:") .. ^1]
+    for q in caseQs:
+      check ("\n  " & q & "\n") in notes
 
   test "a testCase name with * or ? selects only itself":
     for (exe, sel) in casesBinaries():
@@ -149,8 +159,8 @@ suite "test_cs_m14_tests_entry_exact_run":
       check all.ranMarkers(blockMarkers) == @blockMarkers
       check all.ranMarkers(unlistedMarkers) == @unlistedMarkers
       check "5 tests run" in all.output
-      for i, name in blockNames:
-        let r = run(exe, sel & @["--run-exact=" & name])
+      for i, name in blockShort:
+        let r = run(exe, sel & @["--run-exact=" & blockQ(name)])
         check r.code == 0
         check r.ranMarkers(blockMarkers) == @[blockMarkers[i]]
         check r.ranMarkers(unlistedMarkers).len == 0
@@ -160,18 +170,23 @@ suite "test_cs_m14_tests_entry_exact_run":
     for (exe, sel) in casesBinaries():
       # `a*` is a pattern --run accepts (it matches three tests); `ab` is no
       # test at all
-      for name in ["a*", "ab", "A*B", ""]:
+      for name in ["a*", "ab", "A*B", "", "cases::a*b"]:
         let r = run(exe, sel & @["--run-exact=" & name])
         check r.code == 64
-        check ("no test is named exactly " & name.escape) in r.errors
-        check "the tests are: a*b, aXb, a?c, abc" in r.errors
+        check ("--run-exact=" & name & ": no test is named so") in r.errors
+        for n in caseNames:
+          check ("\n  " & caseQ(n) & " #") in r.errors
         check r.ranMarkers(caseMarkers).len == 0
     for (exe, sel) in blocksBinaries():
-      for name in ["s::a*", "aXb", "s::a?b", "dynamic", "qualified",
-                   "helper"]:
+      for name in ["s::a*", "s::a*b", blockQ("s::a?b"), "dynamic",
+                   "qualified", "helper", "a*b"]:
         let r = run(exe, sel & @["--run-exact=" & name])
         check r.code == 64
-        check ("no test is named exactly " & name.escape) in r.errors
+        if name == "a*b":
+          # the short name of two tests
+          check "names 2 tests" in r.errors
+        else:
+          check ("--run-exact=" & name & ": no test is named so") in r.errors
         check r.ranMarkers(blockMarkers).len == 0
         check r.ranMarkers(unlistedMarkers).len == 0
 
@@ -223,13 +238,13 @@ suite "test_cs_m14_tests_entry_exact_run":
     check listed.code == 70
     check listed.output == ""
     check ("the test name " & "first line\nsecond line".escape &
-      " cannot be listed") in listed.errors
+      " holds a line break, so it cannot be listed") in listed.errors
     # it cannot be selected by --run-exact either: it is not listed
     let exact = run(exe, "--entrypoint=tests",
       "--run-exact=first line\nsecond line")
     check exact.code == 64
     check "BLOCKMARKER multiline" notin exact.output
     # the other tests still run by their exact names
-    let star = run(exe, "--entrypoint=tests", "--run-exact=s::a*b")
+    let star = run(exe, "--entrypoint=tests", "--run-exact=" & blockQ("s::a*b"))
     check star.code == 0
     check star.ranMarkers(blockMarkers) == @[blockMarkers[0]]

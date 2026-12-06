@@ -37,19 +37,13 @@
 ##
 ## .. code-block:: nim
 ##   entryPoint "tests", doc = "run the program's tests",
-##              select = {compileTime, runTime}, out = true:
+##              protocol = "test/1":
 ##     runAllTests(entryArgs())
 ##
 ## * The name is a literal matching ``[a-z][a-z0-9-]*``. ``main`` belongs to
 ##   the ``main:`` block and ``list`` to the list of entries.
-## * ``select`` says how the entry can be chosen: ``compileTime`` (named in
-##   ``-d:entrypoint=``), ``runTime`` (by the selector of a binary that holds
-##   several entries), or both (the default). An entry that needs a binary of
-##   its own, such as a libFuzzer target, is ``{compileTime}`` only, and must
-##   then be the only entry of its binary.
-## * ``out = true`` says the entry writes a machine answer, which it writes
-##   to the file the caller names with the answer option ``--out=<path>``
-##   (see "The answer option" below). The default is ``false``.
+## * ``protocol`` (optional) is the id of the machine protocol the entry
+##   answers (see "Protocols" below), such as ``test/1``.
 ## * ``doc`` is the line the list shows; ``args`` describes the entry's
 ##   arguments for the list.
 ## * The body is the whole of the entry's work. ``entryArgs()`` is its
@@ -58,8 +52,8 @@
 ## * A library packages an entry as a template or macro that expands to
 ##   ``entryPoint``. ``addEntryNote`` lets many modules contribute to one
 ##   entry's notes (every test of every module, for the tests entry), and
-##   ``expectEntryNote`` makes the compile fail when a note it names is
-##   missing from that list once ``main:`` closes it.
+##   ``expectEntryNote`` makes the compile fail when a note or mark it names
+##   is missing from that entry once ``main:`` closes the registry.
 ##
 ## Choosing the entries of a binary
 ## ================================
@@ -96,63 +90,49 @@
 ## recognised first, it cannot collide with a program's own parameters. An
 ## unknown name prints an error naming the entries and exits with 64. A program
 ## with a clispec description declares the same parameter in it, as an
-## internal one (``entrypoints/clispec``).
+## internal one (``entrypoints/clispec``). ``--entrypoint=list`` prints the
+## binary's entries, their docs and their notes, as text for a person.
 ##
 ## A binary that holds one entry has no selector: its arguments belong to
 ## that entry, bare.
 ##
-## The answer option
-## =================
+## Protocols
+## =========
 ##
-## An entry that writes a machine answer (``out = true``; ``list`` and the
-## tests entry) writes it to the file named by ``--out=<path>``, which comes
-## right after the selector in a binary that has one, and first in a binary
-## that holds one entry. The answer is one JSON document; the file is written
-## whole or not at all (a temporary file beside it, renamed onto it), and a
-## path that cannot be written is named on standard error with exit code 70.
-## ``--out`` is not among ``entryArgs()``; given anywhere else among such an
-## entry's arguments, or with no path, it exits with 64. For every other
-## entry ``--out`` is an ordinary argument of that entry, so a ``main`` that
-## has an ``--out`` option of its own keeps it. Without the option an entry
-## prints its answer to standard output, for a person at a terminal.
+## A machine protocol is a way for a tool to call a program: listing and
+## running its tests, answering a shell's completion request, printing its
+## command line as data. Each has an id, ``<name>/<major>`` (``test/1``), and
+## a short specification of its arguments and its answer; the package
+## nim-exec-protocols holds the ids this library knows and describes them.
+## Every protocol is invoked one way::
 ##
-## The list, the manifest and the marker
-## =====================================
+##   <program> --exec-protocol=<id> <protocol arguments...>
 ##
-## Every binary is described by one document, schema ``entrypoints/2``:
+## A tool learns which protocols a binary answers without running it: every
+## binary whose main module has a ``main:`` block carries the **Executable
+## Protocol Note**, a short text listing the ids, one per line, which
+## nim-exec-protocols writes into the binary's file (an ELF note
+## ``.note.exec-protocols``, a Mach-O section ``__TEXT,__xproto``, a PE
+## section ``.xproto``) and reads back from it. The note lists the ids the
+## binary's entries declare (``protocol = "<id>"``) and the ids ``main``
+## answers itself (``addMainProtocol``, for a program whose own command line
+## answers one, such as clispec's completion request).
 ##
-## .. code-block::
-##   {"schema":"entrypoints/2","program":"tool","default":"main",
-##    "selector":true,"testOnly":false,"answerOption":"--out",
-##    "framework":"nim-entrypoints",
-##    "entries":[{"name":"main","doc":"run the program"},
-##               {"name":"tests","doc":"...","args":"...",
-##                "notes":["<contributed notes>"]}]}
-##
-## ``default`` is the entry that runs with no selector; ``selector`` says
-## whether the binary has one; ``testOnly`` whether its only entry is the
-## tests; ``answerOption`` is the answer option's spelling; ``framework`` is
-## who answers the tests entry. ``notes`` are what libraries contributed
-## (``addEntryNote``; the test names known at compile time, for the tests
-## entry).
-##
-## * ``--entrypoint=list`` (a binary with more than one entry) prints it, or
-##   writes it to ``--out=<path>``. It is there for a person: a tool learns a
-##   binary's entries without running it, from the two below.
-## * ``-d:entrypointsManifest=<path>`` makes the compiler write it to
-##   ``path`` (a relative path is relative to the compiler's working
-##   directory), for every binary, whatever its entries.
-## * Every binary embeds it, without ``notes``, as its protocol marker, which
-##   a tool reads from the file without running it (``entrypoints/marker``
-##   has the layout and a reader).
+## In every binary with a ``main:`` block, the first argument
+## ``--exec-protocol=<id>`` selects the entry that answers ``id``, in a
+## binary with one entry or several, and the protocol's arguments follow
+## (``entryArgs()``; ``entryProtocol()`` is the id). An id that ``main``
+## answers itself reaches ``main`` with every argument unchanged. Any other
+## id, in a binary whose note lists none as well, exits with 64 and names
+## the ids the binary answers: a tool that calls a protocol the binary does
+## not answer (its declaration and the binary disagree) gets a usage error,
+## never a run of the program with arguments it does not expect. Anywhere
+## but first, ``--exec-protocol`` is an ordinary argument.
 
 import std/[compilesettings, exitprocs, macros, os, strutils]
-
-type
-  SelectKind* = enum
-    ## How an entry may be chosen.
-    compileTime = "compiletime"
-    runTime = "runtime"
+from exec_protocols/ids import isProtocolId, parseExecProtocolArgument,
+  exitUsage, exitSoftware
+from exec_protocols/writer import execProtocolNote
 
 func parseEntryList(s: string): seq[string] =
   ## The names of ``-d:entrypoint=<name>[,<name>...]``, as written.
@@ -179,7 +159,6 @@ func entryListProblem(names: seq[string]): string =
 const
   entrypointDefine {.strdefine: "entrypoint".} = ""
   entrypointRuntimeDefine {.strdefine: "entrypointRuntime".} = ""
-  entrypointsManifestDefine {.strdefine: "entrypointsManifest".} = ""
   entryListGiven = entrypointDefine.len > 0
   enabledEntries*: seq[string] =
     when entrypointDefine == "true":
@@ -214,15 +193,11 @@ when listProblem.len > 0:
   {.error: listProblem.}
 
 const
-  usageExitCode* = 64
-    ## EX_USAGE: an unknown or unusable entry, or a misplaced answer option.
-  answerWriteExitCode* = 70
-    ## EX_SOFTWARE: the answer file named by ``--out`` cannot be written.
-  answerOption* = "--out"
-    ## The answer option's spelling: ``--out=<path>``.
-  markerMagic* = "nim-entrypoints-marker/1:"
-    ## What precedes the document in the protocol marker
-    ## (``entrypoints/marker``).
+  usageExitCode* = exitUsage
+    ## 64, ``EX_USAGE``: an unknown or unusable entry, a protocol the binary
+    ## does not answer, or protocol arguments the protocol does not define.
+  answerWriteExitCode* = exitSoftware
+    ## 70, ``EX_SOFTWARE``: an answer file cannot be written.
 
 proc entryEnabled*(name: string): bool {.compileTime.} =
   ## Whether code for entry ``name`` belongs in this binary.
@@ -237,19 +212,23 @@ type
     name: string
     doc: string
     args: string
-    select: set[SelectKind]
-    answers: bool
-      ## ``out = true``: the entry writes a machine answer.
+    protocol: string
+      ## The id of the protocol the entry answers, or "".
     sym: NimNode
     notes: seq[string]
+    marks: seq[string]
+      ## Facts a library recorded for ``expectEntryNote`` that the list does
+      ## not show (``addEntryMark``).
     expected: seq[tuple[note, missing: string]]
-      ## Notes that must be among ``notes`` when ``main:`` closes the
-      ## registry, each with the compile error to give when it is not
-      ## (``expectEntryNote``).
+      ## Notes or marks that must be among ``notes`` or ``marks`` when
+      ## ``main:`` closes the registry, each with the compile error to give
+      ## when it is not (``expectEntryNote``).
 
 var
   entryRegistry {.compileTime.}: seq[EntryDef]
   registryClosed {.compileTime.}: bool
+  mainProtocols {.compileTime.}: seq[string]
+    ## The ids ``main`` answers itself (``addMainProtocol``).
 
 func validEntryName(name: string): bool =
   if name.len == 0 or name[0] notin {'a'..'z'}:
@@ -274,12 +253,12 @@ template registeredNames(): string =
     names.add(", " & entryRegistry[i].name)
   names
 
-proc registerEntry*(name, doc, args: string; select: set[SelectKind];
-                    answers = false): int {.compileTime.} =
+proc registerEntry*(name, doc, args: string; protocol = ""): int
+    {.compileTime.} =
   ## Records an entry in the registry and returns its index. ``entryPoint``
   ## calls this; call it directly to register an entry whose code the library
-  ## emits itself (see ``setEntryProc``). ``answers``: the entry writes a
-  ## machine answer (``out = true``).
+  ## emits itself (see ``setEntryProc``). ``protocol`` is the id of the
+  ## protocol the entry answers, or "".
   if registryClosed:
     error("entrypoints: entry '" & name & "' is registered after `main:`; " &
       "move the entryPoint above the `main:` block (an entry registered " &
@@ -294,25 +273,47 @@ proc registerEntry*(name, doc, args: string; select: set[SelectKind];
       "(--entrypoint=list)")
   if registryIndex(name) >= 0:
     error("entrypoints: entry '" & name & "' is registered twice")
-  if select == {}:
-    error("entrypoints: entry '" & name & "' must allow at least one way " &
-      "of selecting it")
-  if name in enabledEntries:
-    if compileTime notin select:
-      error("entrypoints: entry '" & name & "' cannot be named in " &
-        "-d:entrypoint (its select does not include compileTime)")
-    if multiEntry and runTime notin select:
-      error("entrypoints: entry '" & name & "' cannot be selected at run " &
-        "time (its select does not include runTime), so it must be the only " &
-        "entry of its binary: -d:entrypoint=" & name)
+  if protocol.len > 0:
+    if not isProtocolId(protocol):
+      error("entrypoints: entry '" & name & "': '" & protocol & "' is not " &
+        "a protocol id (<name>/<major>, such as test/1)")
+    if name in enabledEntries:
+      for e in entryRegistry:
+        if e.protocol == protocol and e.name in enabledEntries:
+          error("entrypoints: the entries '" & e.name & "' and '" & name &
+            "' both answer the protocol " & protocol & "; a binary holds " &
+            "at most one of them")
   entryRegistry.add(EntryDef(name: name, doc: doc, args: args,
-    select: select, answers: answers))
+    protocol: protocol))
   entryRegistry.high
 
+proc addMainProtocol*(id: string) {.compileTime.} =
+  ## Declares that the program's ``main`` answers the protocol ``id``
+  ## itself: its own command-line parser recognises
+  ## ``--exec-protocol=<id>`` as its first argument (clispec does this for
+  ## ``complete-request/1``). When the binary holds ``main``, the id is
+  ## listed in its Executable Protocol Note, and a process started with
+  ## ``--exec-protocol=<id>`` first runs ``main`` with every argument
+  ## unchanged, unless an entry of the binary declares the same id, which
+  ## then answers it. Call it in a ``static:`` block (or from a macro) before
+  ## ``main:``; a library that may or may not be used with this one tests
+  ## ``when declared(addMainProtocol)`` first, in code it emits into the
+  ## main module, which imports this module for ``main:`` (``declared``
+  ## sees only the module the test is in: in a module that does not import
+  ## this one it is false, and an id never declared here is refused with 64).
+  if registryClosed:
+    error("entrypoints: addMainProtocol('" & id & "') after `main:`; the " &
+      "note is written when `main:` closes the registry")
+  if not isProtocolId(id):
+    error("entrypoints: addMainProtocol: '" & id & "' is not a protocol id " &
+      "(<name>/<major>, such as complete-request/1)")
+  if id notin mainProtocols:
+    mainProtocols.add(id)
+
 proc addEntryNote*(name, note: string) {.compileTime.} =
-  ## Adds a line to the ``notes`` the list shows for entry ``name`` (the
-  ## tests entry lists each test's name this way). The entry must have been
-  ## registered.
+  ## Adds a line to the notes the list shows for entry ``name`` (the tests
+  ## entry lists each test's qualified name this way). The entry must have
+  ## been registered.
   let i = registryIndex(name)
   if i < 0:
     error("entrypoints: addEntryNote: no entry '" & name & "'")
@@ -321,10 +322,21 @@ proc addEntryNote*(name, note: string) {.compileTime.} =
       "list is written when `main:` closes the registry")
   entryRegistry[i].notes.add(note)
 
+proc addEntryMark*(name, mark: string) {.compileTime.} =
+  ## Records a fact about entry ``name`` that ``expectEntryNote`` can
+  ## require and the list does not show. The entry must have been
+  ## registered.
+  let i = registryIndex(name)
+  if i < 0:
+    error("entrypoints: addEntryMark: no entry '" & name & "'")
+  if registryClosed:
+    error("entrypoints: addEntryMark('" & name & "') after `main:`")
+  entryRegistry[i].marks.add(mark)
+
 proc expectEntryNote*(name, note, missing: string) {.compileTime.} =
-  ## Requires that entry ``name`` carry the note ``note`` when ``main:``
-  ## closes the registry, and makes ``missing`` the compile error when it
-  ## does not. The tests entry uses it for the test a
+  ## Requires that entry ``name`` carry the note or mark ``note`` when
+  ## ``main:`` closes the registry, and makes ``missing`` the compile error
+  ## when it does not. The tests entry uses it for the test a
   ## ``-d:entrypointsTest=<name>`` build is for: only the end of the
   ## compilation knows that no module declared it. The entry must have been
   ## registered.
@@ -360,56 +372,50 @@ proc constString(n: NimNode; what: string): string {.compileTime.} =
   else:
     error("entrypoints: " & what & " is a string literal", n)
 
-proc selectSet(n: NimNode): set[SelectKind] {.compileTime.} =
-  proc one(x: NimNode): SelectKind =
-    if x.kind == nnkIdent or x.kind == nnkSym:
-      if x.eqIdent("compileTime"): return compileTime
-      if x.eqIdent("runTime"): return runTime
-    error("entrypoints: select is a set of compileTime and runTime", x)
-  if n.kind == nnkCurly:
-    for x in n:
-      result.incl(one(x))
-  else:
-    result.incl(one(n))
-
-proc boolValue(n: NimNode; what: string): bool {.compileTime.} =
-  if n.kind == nnkIdent or n.kind == nnkSym:
-    if n.eqIdent("true"): return true
-    if n.eqIdent("false"): return false
-  error("entrypoints: " & what & " is true or false", n)
-
 type EntryOptions* = object
   ## What an ``entryPoint``-style macro call carries besides its body.
   doc*, args*: string
-  select*: set[SelectKind]
-  answers*: bool
-    ## ``out = true``.
+  protocol*: string
+    ## ``protocol = "<id>"``, or "".
   body*: NimNode
+
+const
+  selectRemovedMessage* = "the select knob was removed: an entry is in a " &
+    "binary exactly when -d:entrypoint=<name>[,<name>...] names it, and " &
+    "-d:entrypoint alone chooses a binary's entries; delete `select = ...`"
+    ## The compile error for an ``entryPoint`` that still passes ``select``.
+  outRemovedMessage* = "`out = true` was removed: an entry that writes a " &
+    "machine answer answers a protocol (protocol = \"<id>\"), and the " &
+    "protocol's own arguments name the answer file (test/1's --out=<path>)"
+    ## The compile error for an ``entryPoint`` that still passes ``out``.
 
 proc entryOptions*(rest: NimNode; macroName: string): EntryOptions
     {.compileTime.} =
-  ## Reads ``doc = ".."``, ``args = ".."``, ``select = {..}``,
-  ## ``out = true|false`` and the trailing body from the
-  ## ``varargs[untyped]`` of an ``entryPoint``-style macro.
-  result.select = {compileTime, runTime}
+  ## Reads ``doc = ".."``, ``args = ".."``, ``protocol = ".."`` and the
+  ## trailing body from the ``varargs[untyped]`` of an ``entryPoint``-style
+  ## macro. ``select`` and ``out``, which earlier versions took, stop the
+  ## compile with a message that says what replaced them.
   for i in 0 ..< rest.len:
     let r = rest[i]
     if r.kind in {nnkExprEqExpr, nnkAsgn}:
       if r[0].eqIdent("doc"): result.doc = constString(r[1], "doc")
       elif r[0].eqIdent("args"): result.args = constString(r[1], "args")
-      elif r[0].eqIdent("select"): result.select = selectSet(r[1])
+      elif r[0].eqIdent("protocol"):
+        result.protocol = constString(r[1], "protocol")
+      elif r[0].eqIdent("select"):
+        error("entrypoints: " & macroName & ": " & selectRemovedMessage, r)
       elif r[0].repr == "out":
         # `out` is a keyword: the parser gives a type node, not an ident.
-        result.answers = boolValue(r[1], "out")
+        error("entrypoints: " & macroName & ": " & outRemovedMessage, r)
       else:
-        error("entrypoints: " & macroName & " takes doc, args, select and " &
-          "out, not '" & r[0].repr & "'", r)
+        error("entrypoints: " & macroName & " takes doc, args and " &
+          "protocol, not '" & r[0].repr & "'", r)
     elif i == rest.len - 1 and r.kind == nnkStmtList:
       result.body = r
     else:
       error("entrypoints: " & macroName & " is written " & macroName &
-        " \"<name>\"[, doc = \"..\"][, args = \"..\"][, select = {..}]" &
-        "[, out = true]: <body>", r)
+        " \"<name>\"[, doc = \"..\"][, args = \"..\"]" &
+        "[, protocol = \"<id>\"]: <body>", r)
   if result.body.isNil:
     error("entrypoints: " & macroName & " needs a body (a `:` block)")
 
@@ -431,80 +437,80 @@ proc parseSelector*(argv: openArray[string]): EntrySelector =
         return (argv[1], 2)
       return ("", 1)
 
-var answeringEntries: seq[string]
-  ## The entries of this binary that write a machine answer
-  ## (``out = true``), recorded when their modules start
-  ## (``declareAnsweringEntry``).
+var
+  protocolIds: seq[string]
+    ## The ids this binary answers, as its note lists them; set by the
+    ## dispatcher ``main:`` emits, before any entry runs. Empty when the
+    ## note lists none: every protocol argument is then refused.
+  protocolTargets: seq[string]
+    ## The entry that answers each of ``protocolIds``; ``main`` for an id
+    ## ``main`` answers itself.
 
-proc declareAnsweringEntry*(name: string) =
-  ## Records that entry ``name`` writes a machine answer, so that
-  ## ``--out=<path>`` after its selector (or first, in a binary that holds
-  ## it alone) is the answer option. ``entryPoint ..., out = true`` calls it
-  ## when the module that declares the entry starts.
-  if name notin answeringEntries:
-    answeringEntries.add(name)
+proc setProtocolTable*(ids, targets: openArray[string]) =
+  ## Records the protocols this binary answers and the entry that answers
+  ## each. ``main:`` emits the call; a program does not call it.
+  protocolIds = @ids
+  protocolTargets = @targets
 
-proc entryAnswers*(name: string): bool =
-  ## Whether entry ``name`` writes a machine answer (``out = true``).
-  (multiEntry and name == "list") or name in answeringEntries
+proc answeredProtocols*(): seq[string] =
+  ## The ids this binary answers (those its note lists).
+  protocolIds
 
 type EntryCall* = object
   ## How the process was asked to run its entry.
   name*: string
-    ## The entry that runs.
-  answerGiven*: bool
-    ## ``--out=<path>`` came where the answer option goes, and the entry
-    ## writes a machine answer.
-  answerPath*: string
-    ## Its path ("" when not given, or given empty).
+    ## The entry that runs; "" when the arguments select none the binary has
+    ## (the dispatcher refuses them).
+  protocol*: string
+    ## The protocol id of a first argument ``--exec-protocol=<id>``, or ""
+    ## when the process was started without one.
+  byProtocol*: bool
+    ## The first argument was ``--exec-protocol=<id>`` (its id may be
+    ## empty or malformed, and then no entry answers it).
   args*: seq[string]
-    ## The entry's arguments: without the selector and the answer option.
+    ## The entry's arguments: without the selector or the protocol
+    ## argument, except that an id ``main`` answers itself leaves every
+    ## argument to ``main``.
 
 proc entryCall*(): EntryCall =
-  ## Reads the process's arguments: which entry runs, the answer option, and
-  ## the entry's own arguments.
+  ## Reads the process's arguments: which entry runs, under which protocol,
+  ## and the entry's own arguments.
   let argv = commandLineParams()
-  when onlyEntry == "main":
-    # A binary that holds main alone: every argument is main's.
-    result = EntryCall(name: "main", args: argv)
-  else:
-    var start = 0
-    when multiEntry:
-      let s = parseSelector(argv)
-      start = s.taken
-      result.name = if s.taken > 0 and s.name.len > 0: s.name else: "main"
+  var id = ""
+  if argv.len > 0 and parseExecProtocolArgument(argv[0], id):
+    result.protocol = id
+    result.byProtocol = true
+    let i = protocolIds.find(id)
+    if i < 0:
+      result.args = argv[1 .. ^1]
+    elif protocolTargets[i] == "main":
+      result.name = "main"
+      result.args = argv
     else:
-      result.name = onlyEntry
-    if entryAnswers(result.name) and argv.len > start and
-        argv[start].startsWith(answerOption & "="):
-      result.answerGiven = true
-      result.answerPath = argv[start][answerOption.len + 1 .. ^1]
-      inc start
-    result.args = if start < argv.len: argv[start .. ^1] else: @[]
+      result.name = protocolTargets[i]
+      result.args = argv[1 .. ^1]
+    return
+  when onlyEntry.len > 0:
+    result = EntryCall(name: onlyEntry, args: argv)
+  else:
+    let s = parseSelector(argv)
+    result.name = if s.taken > 0: s.name else: "main"
+    result.args = if s.taken < argv.len: argv[s.taken .. ^1] else: @[]
 
 proc entryArgs*(): seq[string] =
   ## The arguments of the running entry: the process's arguments without
-  ## the run-time selector and the answer option, when they were given.
+  ## the run-time selector or the protocol argument, when they were given.
   entryCall().args
 
-proc answerRequested*(): bool =
-  ## Whether the running entry was given ``--out=<path>``.
-  entryCall().answerGiven
-
-proc answerPath*(): string =
-  ## The path ``--out=<path>`` names, or "".
-  entryCall().answerPath
+proc entryProtocol*(): string =
+  ## The protocol the running entry was invoked under
+  ## (``--exec-protocol=<id>`` as the first argument), or "".
+  entryCall().protocol
 
 proc selectedEntry*(): string =
-  ## The entry this process runs: the binary's only one, else the one the
-  ## first argument names, else ``main``.
-  when onlyEntry.len > 0:
-    onlyEntry
-  else:
-    let s = parseSelector(commandLineParams())
-    if s.taken > 0 and s.name.len > 0:
-      return s.name
-    "main"
+  ## The entry this process runs: the one the protocol argument or the
+  ## selector names, else the binary's only one, else ``main``.
+  entryCall().name
 
 proc entryProgramName*(): string =
   ## The running program's file name, for messages.
@@ -515,8 +521,7 @@ proc entryProgramName*(): string =
 
 proc exitImmediately*(code: int) {.noreturn.} =
   ## Ends the process now, without running exit procedures (a test framework's
-  ## summary, for one), after flushing standard output. For an entry that has
-  ## printed a document a tool parses.
+  ## summary, for one), after flushing standard output and standard error.
   flushFile(stdout)
   flushFile(stderr)
   when defined(windows):
@@ -537,27 +542,23 @@ proc entryUsageError*(name, runtimeNames: string) {.noreturn.} =
   stderr.writeLine(msg)
   quit(usageExitCode)
 
-proc checkAnswerOption*(call: EntryCall) =
-  ## Refuses, with exit code 64, an answer option the entry cannot take:
-  ## ``--out=`` with no path, and ``--out`` anywhere but where the answer
-  ## option goes. Only for an entry that writes a machine answer; for any
-  ## other entry ``--out`` is that entry's own argument.
-  if not entryAnswers(call.name):
-    return
-  let place =
-    when multiEntry: "right after --entrypoint=" & call.name
-    else: "the first argument"
-  if call.answerGiven and call.answerPath.len == 0:
-    stderr.writeLine(entryProgramName() & ": " & answerOption &
-      "= needs a path: " & answerOption & "=<path>")
-    exitImmediately(usageExitCode)
-  for a in call.args:
-    if a == answerOption or a.startsWith(answerOption & "="):
-      stderr.writeLine(entryProgramName() & ": " & a.escape & ": the " &
-        "answer option is written " & answerOption & "=<path> and is " &
-        place & "; anywhere else it would reach the entry as an ordinary " &
-        "argument")
-      exitImmediately(usageExitCode)
+proc protocolUsageError*(id: string) {.noreturn.} =
+  ## The message for a ``--exec-protocol=<id>`` the binary does not answer.
+  let answered =
+    if protocolIds.len > 0: "it answers: " & protocolIds.join(", ") &
+      " (its Executable Protocol Note lists them)"
+    else: "it answers no protocol (its Executable Protocol Note lists none)"
+  stderr.writeLine(entryProgramName() & ": this program does not answer " &
+    "the protocol '" & id & "'; " & answered)
+  exitImmediately(usageExitCode)
+
+proc refuseUnansweredProtocol*() =
+  ## Run before the selected entry, in every binary: a first argument
+  ## ``--exec-protocol=<id>`` whose id the binary does not answer exits
+  ## with 64 (``protocolUsageError``), before any entry or ``main`` runs.
+  let call = entryCall()
+  if call.byProtocol and call.name.len == 0:
+    protocolUsageError(call.protocol)
 
 proc writeAnswer*(path, document: string) =
   ## Writes ``document`` (and a line break) to ``path`` whole: to a temporary
@@ -578,27 +579,24 @@ proc writeAnswer*(path, document: string) =
       path.escape & ": " & e.msg)
     exitImmediately(answerWriteExitCode)
 
-proc entryPrelude*(listJson, runtimeNames: string) =
-  ## The run-time selector of a binary that holds several entries: handles
-  ## ``--entrypoint=list`` and an empty or unknown name. Returns when the
-  ## selected entry is one the dispatcher can run.
-  let s = parseSelector(commandLineParams())
-  if s.taken > 0:
-    if s.name == "list":
-      let call = entryCall()
-      checkAnswerOption(call)
-      if call.answerGiven:
-        writeAnswer(call.answerPath, listJson)
-      else:
-        stdout.write(listJson & "\n")
-      exitImmediately(0)
-    if s.name.len == 0 or s.name notin runtimeNames.split(", "):
-      entryUsageError(s.name, runtimeNames)
-
-proc entryStart*() =
-  ## Called before the selected entry runs: refuses a misplaced answer
-  ## option.
-  checkAnswerOption(entryCall())
+proc entryPrelude*(listText, runtimeNames: string) =
+  ## Run before the selected entry in a binary that holds several entries,
+  ## after ``refuseUnansweredProtocol``: handles ``--entrypoint=list`` and
+  ## an empty or unknown name. Returns when the selected entry is one the
+  ## dispatcher can run.
+  let call = entryCall()
+  if not call.byProtocol:
+    let s = parseSelector(commandLineParams())
+    if s.taken > 0:
+      if s.name == "list":
+        if call.args.len > 0:
+          stderr.writeLine(entryProgramName() & ": --entrypoint=list " &
+            "takes no arguments")
+          exitImmediately(usageExitCode)
+        stdout.write(listText)
+        exitImmediately(0)
+      if s.name.len == 0 or s.name notin runtimeNames.split(", "):
+        entryUsageError(s.name, runtimeNames)
 
 proc entryFinish*(code: int) =
   ## Ends the process with an entry's exit code when it is not 0.
@@ -629,103 +627,54 @@ func jsonQuote*(s: string): string =
   result.add("\"")
 
 # ---------------------------------------------------------------------------
-# main: the dispatcher, the document, the marker.
+# main: the dispatcher, the list, the note.
 # ---------------------------------------------------------------------------
-
-proc entryJson(e: EntryDef; withNotes: bool): string {.compileTime.} =
-  result = "{\"name\":" & jsonQuote(e.name) & ",\"doc\":" & jsonQuote(e.doc)
-  if e.args.len > 0:
-    result.add(",\"args\":" & jsonQuote(e.args))
-  if withNotes and e.notes.len > 0:
-    var items: seq[string]
-    for n in e.notes:
-      items.add(jsonQuote(n))
-    result.add(",\"notes\":[" & items.join(",") & "]")
-  result.add("}")
 
 proc programNameOf(): string {.compileTime.} =
   querySetting(SingleValueSetting.projectName)
 
-proc describeBinary(entries: seq[EntryDef]; defaultName: string;
-                    withNotes: bool): string {.compileTime.} =
-  ## The ``entrypoints/2`` document of this binary.
-  var listed: seq[string]
+proc listText(entries: seq[EntryDef]; defaultName: string;
+              mainIds: seq[string]): string {.compileTime.} =
+  ## What ``--entrypoint=list`` prints: for a person, one entry per
+  ## paragraph, its doc, its protocol, its arguments and its notes.
+  result = programNameOf() & ": the entries of this binary (select one " &
+    "with --entrypoint=<name> as the first argument; " & defaultName &
+    " runs when none is selected)\n"
   for e in entries:
-    listed.add(entryJson(e, withNotes))
-  "{\"schema\":\"entrypoints/2\",\"program\":" & jsonQuote(programNameOf()) &
-    ",\"default\":" & jsonQuote(defaultName) &
-    ",\"selector\":" & $multiEntry &
-    ",\"testOnly\":" & $(onlyEntry == "tests") &
-    ",\"answerOption\":" & jsonQuote(answerOption) &
-    ",\"framework\":\"nim-entrypoints\"" &
-    ",\"entries\":[" & listed.join(",") & "]}"
-
-proc cBytes(s: string): string {.compileTime.} =
-  ## ``s`` as a C string literal, every byte that is not a letter or digit
-  ## written as an octal escape, so no byte can end the literal or start a
-  ## trigraph.
-  result = "\""
-  for c in s:
-    if c in {'a'..'z', 'A'..'Z', '0'..'9'}:
-      result.add(c)
-    else:
-      result.add("\\" & toOct(ord(c), 3))
-  result.add("\"")
-
-proc markerCode(document: string): NimNode {.compileTime.} =
-  ## The protocol marker: the document behind ``markerMagic``, as the
-  ## descriptor of an ELF note named ``entrypoints`` (type 1), in a section of
-  ## its own (``entrypoints/marker`` describes the layout).
-  let payload = markerMagic & document
-  let descsz = payload.len + 1                     # with its NUL
-  let padded = (descsz + 3) div 4 * 4
-  if defined(js):
-    let code = "var nimEntrypointsMarker = " & jsonQuote(payload) & ";\n"
-    return nnkPragma.newTree(nnkExprColonExpr.newTree(ident"emit",
-      newLit(code)))
-  let code = """
-#if defined(__ELF__)
-#  define NIM_EP_MARKER_PLACE __attribute__((section(".note.entrypoints"), used, aligned(4)))
-#elif defined(__APPLE__)
-#  define NIM_EP_MARKER_PLACE __attribute__((section("__TEXT,__entrypoints"), used, aligned(4)))
-#elif defined(_MSC_VER)
-#  pragma section(".epmark", read)
-#  define NIM_EP_MARKER_PLACE __declspec(allocate(".epmark"))
-#elif defined(_WIN32)
-#  define NIM_EP_MARKER_PLACE __attribute__((section(".epmark"), used, aligned(4)))
-#else
-#  define NIM_EP_MARKER_PLACE __attribute__((used, aligned(4)))
-#endif
-NIM_EP_MARKER_PLACE static const struct {
-  unsigned int namesz, descsz, type;
-  char name[12];
-  char desc[""" & $padded & """];
-} nimEntrypointsMarker = {12, """ & $descsz & """, 1, "entrypoints", """ &
-    cBytes(payload) & """};
-"""
-  nnkPragma.newTree(nnkExprColonExpr.newTree(ident"emit", newLit(code)))
+    result.add("\n" & e.name & ": " & e.doc & "\n")
+    if e.protocol.len > 0:
+      result.add("  protocol: " & e.protocol & "\n")
+    elif e.name == "main":
+      for id in mainIds:
+        result.add("  protocol: " & id & "\n")
+    if e.args.len > 0:
+      result.add("  arguments: " & e.args & "\n")
+    for n in e.notes:
+      result.add("  " & n & "\n")
 
 macro entryPoint*(name: static string; rest: varargs[untyped]): untyped =
   ## Registers the entry ``name`` and, when this binary holds it, defines
   ## its body as the procedure the dispatcher calls. See the module
   ## documentation.
   let o = entryOptions(rest, "entryPoint")
-  let index = registerEntry(name, o.doc, o.args, o.select, o.answers)
+  let index = registerEntry(name, o.doc, o.args, o.protocol)
   if not entryEnabled(name):
     return newEmptyNode()
   let p = genSym(nskProc, "entry_" & name.replace('-', '_'))
   setEntryProc(index, p)
   result = newStmtList(newProc(name = p, params = [ident"int"], body = o.body,
     procType = nnkProcDef))
-  if o.answers:
-    result.add(newCall(bindSym"declareAnsweringEntry", newLit(name)))
 
 macro main*(rest: varargs[untyped]): untyped =
-  ## The program's ordinary entry. ``main:`` closes the registry and emits
-  ## the dispatcher, so it comes after every ``entryPoint`` of the main
-  ## module. ``main(doc = "..."):`` sets the line the list shows. The body is
-  ## the body of a procedure: its variables are local to it.
+  ## The program's ordinary entry. ``main:`` closes the registry, embeds the
+  ## binary's Executable Protocol Note and emits the dispatcher, so it comes
+  ## after every ``entryPoint`` of the main module. ``main(doc = "..."):``
+  ## sets the line the list shows. The body is the body of a procedure: its
+  ## variables are local to it.
   var o = entryOptions(rest, "main")
+  if o.protocol.len > 0:
+    error("entrypoints: main takes no protocol; a program whose own " &
+      "command line answers one declares it with addMainProtocol")
   if o.doc.len == 0:
     o.doc = "run the program"
   if registryClosed:
@@ -734,14 +683,13 @@ macro main*(rest: varargs[untyped]): untyped =
   registryClosed = true
   for e in entryRegistry:
     for x in e.expected:
-      if x.note notin e.notes:
+      if x.note notin e.notes and x.note notin e.marks:
         error(x.missing)
   for n in enabledEntries:
     if n != "main" and registryIndex(n) < 0:
       error("entrypoints: -d:entrypoint names '" & n & "': no such entry; " &
         "the registered entries are: " & registeredNames())
-  let mainDef = EntryDef(name: "main", doc: o.doc,
-    select: {compileTime, runTime})
+  let mainDef = EntryDef(name: "main", doc: o.doc)
 
   # The binary's entries, `main` first, then in registration order.
   var held: seq[EntryDef]
@@ -755,10 +703,21 @@ macro main*(rest: varargs[untyped]): untyped =
     heldNames.add(e.name)
   let defaultName =
     if "main" in enabledEntries: "main" else: enabledEntries[0]
-  let listJson = describeBinary(held, defaultName, withNotes = true)
-  let markerJson = describeBinary(held, defaultName, withNotes = false)
-  when entrypointsManifestDefine.len > 0:
-    writeFile(entrypointsManifestDefine, listJson & "\n")
+
+  # The protocols: those the entries declare, then those main answers
+  # itself and no entry declares (an entry's answer wins).
+  var ids, targets: seq[string]
+  for e in held:
+    if e.protocol.len > 0:
+      ids.add(e.protocol)
+      targets.add(e.name)
+  var mainIds: seq[string]
+  if "main" in enabledEntries:
+    for id in mainProtocols:
+      if id notin ids:
+        ids.add(id)
+        targets.add("main")
+        mainIds.add(id)
 
   result = newStmtList()
   let mainProc = genSym(nskProc, "entrypointsMain")
@@ -766,16 +725,28 @@ macro main*(rest: varargs[untyped]): untyped =
     result.add newProc(name = mainProc, body = o.body)
   let mainCall = newCall(mainProc)
 
-  var dispatch = newStmtList(markerCode(markerJson))
+  # The note goes into every binary with a `main:`, listing no id when the
+  # binary answers none; and every binary refuses a protocol argument whose
+  # id its note does not list.
+  var dispatch = newStmtList(execProtocolNote(ids))
+  if ids.len > 0:
+    var idList = nnkBracket.newTree()
+    var targetList = nnkBracket.newTree()
+    for i in 0 ..< ids.len:
+      idList.add newLit(ids[i])
+      targetList.add newLit(targets[i])
+    dispatch.add newCall(bindSym"setProtocolTable", idList, targetList)
+  dispatch.add newCall(bindSym"refuseUnansweredProtocol")
   if multiEntry:
-    dispatch.add newCall(bindSym"entryPrelude", newLit(listJson),
+    dispatch.add newCall(bindSym"entryPrelude",
+      newLit(listText(held, defaultName, mainIds)),
       newLit(heldNames.join(", ")))
+  if multiEntry:
     var branches = nnkCaseStmt.newTree(newCall(bindSym"selectedEntry"))
     branches.add nnkOfBranch.newTree(newLit("main"), mainCall)
     for e in held:
       if e.name != "main" and not e.sym.isNil:
         branches.add nnkOfBranch.newTree(newLit(e.name), newStmtList(
-          newCall(bindSym"entryStart"),
           newCall(bindSym"entryFinish", newCall(e.sym))))
     branches.add nnkElse.newTree(newCall(bindSym"entryUsageError",
       newCall(bindSym"selectedEntry"), newLit(heldNames.join(", "))))
@@ -787,7 +758,6 @@ macro main*(rest: varargs[untyped]): untyped =
     # called with a constant is folded before the registry is filled.
     let e = held[0]
     if not e.sym.isNil:
-      dispatch.add newCall(bindSym"entryStart")
       dispatch.add newCall(bindSym"entryFinish", newCall(e.sym))
   result.add nnkWhenStmt.newTree(nnkElifBranch.newTree(
     ident"isMainModule", dispatch))

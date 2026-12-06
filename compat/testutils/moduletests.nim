@@ -22,19 +22,20 @@
 ##
 ## What nim-entrypoints adds: a build that names the tests entry
 ## (``-d:entrypoint=tests``, or ``-d:entrypoint=main,tests`` with the program)
-## lists its tests, runs them by exact name and writes the answer file
-## (``--out=<path>``) through the entry, and in the second case runs them when
-## the program is started with ``--entrypoint=tests``. unittest2's
-## own option and filter arguments, and ``--run=<name>``, are handed on to it.
-## For the answer file, unittest2 reports each test's status, duration and
-## failure through an output formatter this module adds.
-## ``--run-exact=<name>`` is not: unittest2's filters are patterns, so the
-## entry guards the block's ``test`` calls itself (``entrypoints/tests``).
-## Import this module (or ``entrypoints``) before ``unittest2``, so that the
-## selector argument is not read by unittest2 as a test filter. When the order
-## is the other way round, a run with no filter would skip every test and
-## pass; the first ``tests:`` block notices (it runs a probe test) and the
-## process stops with an error that says how to fix the order.
+## lists its tests, runs them by exact name and answers the protocol
+## ``test/1`` (``--exec-protocol=test/1 --out=<path> ...``) through the entry,
+## and in the second case runs them when the program is started with
+## ``--entrypoint=tests``. unittest2's own option and filter arguments, and
+## ``--run=<name>``, are handed on to it. For the answer file, unittest2
+## reports each test's status, duration and failure through an output
+## formatter this module adds. ``--run-exact=<test>`` is not handed on:
+## unittest2's filters are patterns, so the entry guards the block's ``test``
+## calls itself (``entrypoints/tests``). Import this module (or
+## ``entrypoints``) before ``unittest2``, so that the selector or the
+## protocol arguments are not read by unittest2 as test filters. When the
+## order is the other way round, a run with no filter would skip every test
+## and pass; the first ``tests:`` block notices (it runs a probe test) and
+## the process stops with an error that says how to fix the order.
 
 {.used.}
 {.define: unittest2DisableParamFiltering.}
@@ -44,7 +45,7 @@ import std/[macros, strutils, times]
 # imports unittest2 before this one gets it without; see `probeFailed`.)
 import unittest2
 from ../../src/entrypoints import entryMain, multiEntry, usageExitCode,
-  answerRequested
+  entryProtocol, exitImmediately
 import ../../src/entrypoints/tests as entrypointsTests
 
 var unittestPrepared = false
@@ -57,10 +58,10 @@ proc takeFirstPrepare*(): bool =
 proc probeWanted*(): bool =
   ## Whether a probe of unittest2's argument filtering is called for: the
   ## tests run, an argument that is not unittest2's was given (the selector,
-  ## or the answer option), and no filter was given, so that unittest2
+  ## or the protocol arguments), and no filter was given, so that unittest2
   ## reading the arguments itself would silently skip every test.
   result = testsSelected() and not listingOnly() and
-    (multiEntry or answerRequested())
+    (multiEntry or entryProtocol().len > 0)
   if result:
     for a in frameworkArgs():
       if not a.startsWith("-"):
@@ -68,16 +69,18 @@ proc probeWanted*(): bool =
 
 proc probeFailed*() {.noreturn.} =
   stderr.writeLine("tests: unittest2 skipped a test that nothing filters " &
-    "out: it was imported before this module and took the selector " &
-    "argument for a test filter. Import testutils/moduletests (or " &
+    "out: it was imported before this module and took the selector or " &
+    "protocol arguments for a test filter. Import testutils/moduletests (or " &
     "entrypoints) before unittest2, or build with " &
     "-d:unittest2DisableParamFiltering")
-  quit(usageExitCode)
+  # Not `quit`: a usage error writes no answer, and the exit procedures
+  # would write one (and print a summary of tests that did not run).
+  exitImmediately(usageExitCode)
 
 type AnswerFormatter = ref object of OutputFormatter
-  ## Reports unittest2's results to the tests entry, for the answer file
-  ## (``--out=<path>``): each test's status, duration and failure, and the
-  ## end of unittest2's run, which may come from an exit procedure.
+  ## Reports unittest2's results to the tests entry, for the answer file of
+  ## ``test/1``: each test's status, duration and failure, and the end of
+  ## unittest2's run, which may come from an exit procedure.
   failure: seq[string]
 
 method testStarted*(f: AnswerFormatter; testName: string) {.gcsafe.} =

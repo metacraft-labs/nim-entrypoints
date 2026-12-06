@@ -1,12 +1,18 @@
 ## Reprobuild project file for nim-entrypoints (the ``entrypoints`` package).
 ##
-## A Nim leaf library: it needs nothing beyond the standard library.
+## A Nim library with one dependency, nim-exec-protocols (its
+## ``library exec_protocols``), which writes the Executable Protocol Note
+## into every binary with a ``main:`` block and whose reader the tests use.
 ## (clispec is an optional dependency of two submodules; the tests put it on
 ## the Nim path themselves, see ``tests/harness.nim``.)
 ##
 ## * ``uses:`` declares the tool floor (``nim``, the C back-end ``nim c``
 ##   shells out to and the Justfile's command closure), mirroring
 ##   ``entrypoints.nimble``'s ``requires "nim >= 2.0.0"``.
+## * ``uses: "nim-exec-protocols"`` names the sibling library, so that
+##   reprobuild builds it from source and puts its ``src/`` on this
+##   package's ``nim c --path:``, as ``entrypoints.nimble``'s ``requires``
+##   does for Nimble.
 ## * ``library entrypoints`` exports ``src/`` (the main module
 ##   ``src/entrypoints.nim`` and its submodules under ``src/entrypoints/``),
 ##   so a consumer that declares ``uses: "nim-entrypoints"`` gets it on its
@@ -49,11 +55,13 @@ const entrypointsTests = [
     runsCompiler: true),
   EntrypointsTest(source: "tests/test_cs_m14_tests_entry_one_test_build.nim",
     runsCompiler: true),
-  EntrypointsTest(source: "tests/test_cs_m14_r12_answer_file.nim",
-    runsCompiler: true),
-  EntrypointsTest(source: "tests/test_cs_m14_r12_duplicate_names.nim",
-    runsCompiler: true),
   EntrypointsTest(source: "tests/test_cs_m14_r12_entry_choice.nim",
+    runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_protocol_dispatch.nim",
+    runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_test_names.nim",
+    runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_test_protocol.nim",
     runsCompiler: true),
   EntrypointsTest(source: "tests/test_suite_lists_agree.nim"),
 ]
@@ -73,6 +81,11 @@ package entrypoints:
     "bash >=4"
     "mkdir"
     "tee"
+    # The library's dependency: ``src/entrypoints.nim`` imports
+    # ``exec_protocols/ids`` and ``exec_protocols/writer``, and the tests
+    # import its reader. A sibling Nim library of the workspace, built from
+    # source, whose ``src/`` reaches this package's ``nim c --path:``.
+    "nim-exec-protocols"
 
   library entrypoints
 

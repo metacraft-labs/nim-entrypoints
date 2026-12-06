@@ -128,18 +128,24 @@ suite "test_cs_m13_testutils_compatible":
     check one.code == 0 and "1 tests run" in one.output
     let listed = run(exe, "--entrypoint=tests", "--list")
     check listed.code == 0
-    check listed.output ==
-      "doubling::two\ndoubling::zero\ntop level\nsecond block::declared apart\n"
+    var expected = ""
+    for i, n in ["doubling::two", "doubling::zero", "top level",
+                 "second block::declared apart"]:
+      expected.add("#" & $(i + 1) & " " &
+        qualifiedIn("testutils/mod_units", n) & "\n")
+    check listed.output == expected
     let list = run(exe, "--entrypoint=list")
     check list.code == 0
-    check "\"name\":\"tests\"" in list.output
-    check "second block::declared apart" in list.output
-    # the unchanged build has none of this: it is just the program
+    check "\ntests: run the program's tests\n" in list.output
+    check qualifiedIn("testutils/mod_units", "second block::declared apart") in
+      list.output
+    # the unchanged build has none of this: it is just the program, with no
+    # Executable Protocol Note
     let plain = run(binaryOf("tu_base_default"), "--entrypoint=tests")
     check plain.output.startsWith("PROGRAM MAIN 42\n")
     check "0 tests run" in plain.output
-    check not binaryHolds("tu_base_default", "entrypoints/2")
-    check binaryHolds("tu_shim_multi", "entrypoints/2")
+    check noteDocuments(binaryOf("tu_base_default")) == 0
+    check noteIds(binaryOf("tu_shim_multi")) == @["test/1"]
 
   test "the path order decides: compat searched after nim-testutils is unused":
     # compat given first is searched last, so the real moduletests wins
@@ -159,7 +165,7 @@ suite "test_cs_m13_testutils_compatible":
       "-d:entrypoint=main,tests")
     let bad = run(exe, "--entrypoint=tests")
     check bad.code == 64
-    check "took the selector argument for a test filter" in bad.errors
+    check "for a test filter" in bad.errors
     check "1 tests run" notin bad.output
     # with a filter of its own the run works (the filter is a union)
     let one = run(exe, "--entrypoint=tests", "--run=s::t")
@@ -169,12 +175,13 @@ suite "test_cs_m13_testutils_compatible":
       "-d:entrypoint=tests")
     let direct = run(directExe)
     check direct.code == 0 and "1 tests run" in direct.output
-    # but given the answer option, which unittest2 would read as a filter,
-    # the probe notices too
+    # but given the protocol arguments, which unittest2 would read as
+    # filters, the probe notices too, and no answer is written
     let answer = answerFile("tu_order")
-    let viaOut = run(directExe, "--out=" & answer)
+    let viaOut = run(directExe, "--exec-protocol=test/1", "--out=" & answer)
     check viaOut.code == 64
-    check "took the selector argument for a test filter" in viaOut.errors
+    check "for a test filter" in viaOut.errors
+    check not fileExists(answer)
     # and the define that turns filtering off fixes the order problem
     let fixed = run(build("tu_shim_order_fixed", "mod_order.nim", true,
       "-d:entrypoint=main,tests", "-d:unittest2DisableParamFiltering"),

@@ -10,6 +10,5 @@ test-logs/
 
 # Compiled test binaries (built next to their .nim sources by a bare
 # `nim c -r tests/<file>.nim`).
-tests/test_cs_m13_entry_selection
-tests/test_cs_m13_testutils_compatible
-tests/test_suite_lists_agree
+tests/test_*
+!tests/test_*.nim

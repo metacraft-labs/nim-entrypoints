@@ -1,5 +1,17 @@
 switch("path", "src")
 
+## The library's dependency, nim-exec-protocols, for a compile in this
+## checkout that names no path to it (a bare `nim c`, `nimble test`):
+## `ENTRYPOINTS_EXEC_PROTOCOLS_PATH` (its `src` directory; the dev shell sets
+## it), else a checkout of nim-exec-protocols beside this one. Nimble's own
+## package store is searched as well, for a copy `nimble install` put there.
+block execProtocolsPath:
+  var dir = getEnv("ENTRYPOINTS_EXEC_PROTOCOLS_PATH")
+  if dir.len == 0:
+    dir = thisDir() & "/../nim-exec-protocols/src"
+  if fileExists(dir & "/exec_protocols.nim"):
+    switch("path", dir)
+
 ## Worktree-local nimcache: every Nim compile inside this checkout keeps its
 ## intermediate files (its nimcache) INSIDE this checkout.
 ##

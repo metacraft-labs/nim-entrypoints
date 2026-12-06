@@ -2,7 +2,9 @@
 ## dependencies are, compiling a fixture with the Nim that runs the test, and
 ## running a program with a deadline. Nothing here mocks anything.
 
-import std/[algorithm, json, os, osproc, streams, strtabs, strutils]
+import std/[algorithm, json, os, osproc, strtabs, strutils]
+from std/posix import dup, dup2, close
+import exec_protocols/reader
 
 const
   testsDir* = currentSourcePath().parentDir()
@@ -22,6 +24,16 @@ proc firstExistingDir(candidates: openArray[string]): string =
   for c in candidates:
     if c.len > 0 and dirExists(c):
       return c
+
+proc execProtocolsPath*(): string =
+  ## The `src` directory of nim-exec-protocols, the library's dependency:
+  ## `ENTRYPOINTS_EXEC_PROTOCOLS_PATH`, else a checkout beside this one.
+  ## Every fixture is compiled with it on the path.
+  result = firstExistingDir([getEnv("ENTRYPOINTS_EXEC_PROTOCOLS_PATH"),
+    repoDir.parentDir() / "nim-exec-protocols" / "src"])
+  doAssert result.len > 0 and fileExists(result / "exec_protocols.nim"),
+    "nim-exec-protocols is not on hand: set ENTRYPOINTS_EXEC_PROTOCOLS_PATH " &
+    "to the `src` directory of nim-exec-protocols"
 
 proc clispecPath*(): string =
   ## The directory to put on the Nim path to import clispec, an optional
@@ -82,40 +94,75 @@ proc packagePaths*(): seq[string] =
         "nim-testutils) is not on hand: set ENTRYPOINTS_NIM_PATHS"
       result.add(dir)
 
+var runCount = 0
+  ## Numbers the files `runProgram` captures a run's streams in.
+
 proc runProgram*(exe: string; args: openArray[string] = [];
                  input = ""; env: openArray[(string, string)] = [];
                  timeoutMs = 60_000): RunResult =
   ## Runs `exe` with `args`, feeds `input` to its standard input, and kills it
   ## (by the pid this started) after `timeoutMs`.
+  ##
+  ## The program's standard input, output and error are files, not pipes: a
+  ## pipe this process read only after the program ended would stop a
+  ## program that writes more than the pipe holds (64 KiB, or one page once
+  ## the user's pipe quota is spent) until the deadline killed it. The files
+  ## are given to the program by pointing this process's descriptors 0, 1
+  ## and 2 at them while it starts (`poParentStreams`), then back.
   var environment = newStringTable(modeCaseSensitive)
   for k, v in envPairs():
     environment[k] = v
   for (k, v) in env:
     environment[k] = v
-  let p = startProcess(exe, args = @args, env = environment, options = {})
-  if input.len > 0:
-    p.inputStream.write(input)
-  p.inputStream.close()
+  let dir = scratchRoot / "runs"
+  createDir(dir)
+  inc runCount
+  let stem = dir / ($getCurrentProcessId() & "-" & $runCount)
+  writeFile(stem & ".in", input)
+  let files = [open(stem & ".in", fmRead), open(stem & ".out", fmWrite),
+    open(stem & ".err", fmWrite)]
+  flushFile(stdout)
+  flushFile(stderr)
+  var saved: array[3, cint]
+  for fd in 0 .. 2:
+    saved[fd] = dup(cint(fd))
+    doAssert saved[fd] >= 0 and dup2(getFileHandle(files[fd]), cint(fd)) >= 0
+  var p: Process
+  try:
+    p = startProcess(exe, args = @args, env = environment,
+      options = {poParentStreams})
+  finally:
+    for fd in 0 .. 2:
+      discard dup2(saved[fd], cint(fd))
+      discard close(saved[fd])
+    for f in files:
+      f.close()
   let code = p.waitForExit(timeoutMs)
   if p.running:
     result.timedOut = true
     p.kill()
     discard p.waitForExit(5000)
-  result.output = p.outputStream.readAll()
-  result.errors = p.errorStream.readAll()
-  result.code = if result.timedOut: -1 else: code
   p.close()
+  result.output = readFile(stem & ".out")
+  result.errors = readFile(stem & ".err")
+  result.code = if result.timedOut: -1 else: code
+  for ext in [".in", ".out", ".err"]:
+    removeFile(stem & ext)
 
 proc compileProgram*(source, name: string; flags: openArray[string] = [];
                      paths: openArray[string] = []): RunResult =
   ## Compiles `source` with the Nim that runs this test, hermetically,
-  ## into `scratchRoot / name`. Returns the compiler's output; the binary is
-  ## `scratchRoot / name / name`.
+  ## into `scratchRoot / name`, with nim-exec-protocols on the path and then
+  ## `paths` (Nim searches them last-given first). Returns the compiler's
+  ## output; the binary is `scratchRoot / name / name`. A binary left by an
+  ## earlier run is removed first, so a refused compile leaves none.
   let dir = scratchRoot / name
   createDir(dir)
+  if fileExists(dir / name):
+    removeFile(dir / name)
   var args = @["c", "--hints:off", "--warnings:off", "--skipParentCfg",
     "--skipUserCfg", "--nimcache:" & (dir / "nimcache"),
-    "-o:" & (dir / name)]
+    "-o:" & (dir / name), "--path:" & execProtocolsPath()]
   for p in paths:
     args.add("--path:" & p)
   for f in flags:
@@ -144,7 +191,8 @@ proc normalizeTimings*(s: string): string =
     inc i
 
 # ---------------------------------------------------------------------------
-# The answer file (`--out=<path>`), and what a caller concludes from it.
+# The answer file of `test/1` (`--out=<path>`), and what a caller concludes
+# from it.
 # ---------------------------------------------------------------------------
 
 proc answerFile*(name: string): string =
@@ -170,13 +218,14 @@ type Verdict* = enum
     ## result.
   vCrashed = "crashed"
 
-proc testVerdict*(code: int; answer, name: string): Verdict =
-  ## The caller's table: the exit code and the result document together
-  ## decide; neither alone makes a pass. A missing, empty, unparsable or
-  ## unknown-schema document, or one that does not name the test, is no
-  ## answer, and no answer is a failure. (The runner that keeps this table
-  ## lives outside this library; it is restated here so the tests can show
-  ## that what the entry writes leads to the right conclusion.)
+proc testVerdict*(code: int; answer, qualified: string): Verdict =
+  ## The caller's table of `test/1`: the exit code and the result document
+  ## together decide; neither alone makes a pass. A missing, empty,
+  ## unparsable or unknown-schema document, one that does not name the test
+  ## (by its qualified name), or one whose status disagrees with the exit
+  ## code, is no answer, and no answer is a failure. (The runner that keeps
+  ## this table lives outside this library; it is restated here so the tests
+  ## can show that what the entry writes leads to the right conclusion.)
   if code == 64 or code == 70:
     return vErrored
   if code != 0 and code != 1:
@@ -185,9 +234,9 @@ proc testVerdict*(code: int; answer, name: string): Verdict =
   if answer.len > 0:
     try:
       let doc = parseJson(answer)
-      if doc{"schema"}.getStr == "entrypoints-tests-result/1":
+      if doc{"schema"}.getStr == "test-result/1":
         for t in doc["tests"]:
-          if t["name"].getStr == name:
+          if t["qualified"].getStr == qualified:
             status = t["status"].getStr
     except CatchableError:
       status = ""
@@ -197,3 +246,29 @@ proc testVerdict*(code: int; answer, name: string): Verdict =
   of "pass": vPassed
   of "skip": vSkipped
   else: vFailed
+
+# ---------------------------------------------------------------------------
+# The Executable Protocol Note, read from a built binary.
+# ---------------------------------------------------------------------------
+
+proc noteIds*(exe: string): seq[string] =
+  ## The protocol ids the binary's note lists, read with nim-exec-protocols'
+  ## reader (every well-formed id, known to the reader or not).
+  readExecProtocols(exe, ReadOptions(acceptUnknownIds: true)).ids
+
+proc noteDocuments*(exe: string): int =
+  ## How many valid notes the reader found in the binary (0: it has none).
+  readExecProtocols(exe, ReadOptions(acceptUnknownIds: true)).documents.len
+
+proc noteFoundInSection*(exe: string): bool =
+  ## Whether the binary's note was read from a section (not by the scan).
+  let p = readExecProtocols(exe)
+  p.documents.len > 0 and not p.foundByScan
+
+const entrypointsPrefix* = "entrypoints::"
+  ## The package part of a test declared in this repository's fixtures.
+
+proc qualifiedIn*(fixture, name: string): string =
+  ## The qualified name of a test outside a suite in the fixture
+  ## `tests/fixtures/<fixture>.nim` (`fixture` without `.nim`).
+  entrypointsPrefix & "tests/fixtures/" & fixture & "::" & name

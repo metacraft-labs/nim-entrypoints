@@ -1,51 +1,56 @@
 ## test_cs_m14_r12_entry_choice: a binary holds the entries its build names,
 ## `main` alone by default; only a binary with several entries has the
-## run-time selector and the `list` entry; every binary is described by the
-## compile-time manifest and by a protocol marker read from the file without
-## running it.
+## run-time selector and the `list` entry; every binary with a `main:` block
+## carries an Executable Protocol Note listing the protocols its entries
+## answer, read back from the file without running it.
 ##
 ## The fixture (`tests/fixtures/choice/program.nim`) has a `testCase`, a fuzz
-## target, an entry of its own (`tool`), an entry that needs a binary of its
-## own (`solo`) and `main`, each printing a marker string of its own. It is
-## compiled with the real Nim in several ways.
+## target, two entries of its own (`tool`, `solo`) and `main`, each printing
+## a marker string of its own. It is compiled with the real Nim in several
+## ways.
 ##
 ## Checked:
 ##
 ## * No define: the binary holds `main` alone. Every argument is main's
-##   (`--entrypoint=tests` and `--entrypoint=list` included). No other
+##   (`--entrypoint=tests` and `--entrypoint=list` included), except a first
+##   `--exec-protocol=<id>`, which exits 64: the binary answers no protocol.
+##   No other
 ##   entry's code is in it: their marker strings are absent, and so are the
 ##   tests entry's runner (`runTests`) and the selector (`entryPrelude`,
 ##   `entryUsageError`), detected by the names the binary holds for its
 ##   procedures. `-d:entrypointRuntime=off` builds the same binary.
 ## * `-d:entrypoint=main,tests,tool`: the selector and the list are there;
 ##   each entry runs by name; an entry the build did not name exits 64 and
-##   the error names the binary's entries.
+##   the error names the binary's entries; `--entrypoint=list` prints, for a
+##   person, each entry with its doc, the tests entry's protocol and its
+##   tests' qualified names, and refuses arguments with 64.
 ## * One entry (`-d:entrypoint=tool`, `-d:entrypoint=solo`): no selector;
 ##   the arguments are the entry's, bare (`--entrypoint=tool` is an ordinary
 ##   argument), and neither `main`'s code nor the selector is in it.
 ## * Refused at compile time, naming the problem: a list of several entries
-##   without `main`, an empty name, `list`, an unknown name, a `{compileTime}`
-##   entry beside others, `-d:entrypointRuntime=on`, and
-##   `-d:entrypointRuntime=off` with another entry. Controls: each fixed
-##   list builds.
-## * The manifest (`-d:entrypointsManifest=<path>`) is written for every
-##   binary, `entrypoints/2`, with `default`, `selector`, `testOnly` and the
-##   tests' names as notes; the multi-entry binary's `--entrypoint=list`
-##   prints it.
-## * The marker: `entrypoints/marker` reads the manifest's document, without
-##   `notes`, from every binary's `.note.entrypoints` ELF note (which
-##   `readelf -n` shows too); after `strip`, still; with the section renamed,
-##   by the scan for the magic. Negative controls: with the section removed
-##   (`objcopy --remove-section`), and in a Nim program that does not use
-##   nim-entrypoints, there is none.
+##   without `main`, an empty name, `list`, an unknown name,
+##   `-d:entrypointRuntime=on`, `-d:entrypointRuntime=off` with another
+##   entry, an `entryPoint` that passes `select =` (the message says the
+##   knob was removed and `-d:entrypoint` alone chooses) or `out =`, and a
+##   fuzz target built as a libFuzzer harness (`-d:llvmFuzzer`) beside
+##   another entry, or with no fuzz target named. Controls: each fixed list
+##   builds, the same program without `select` builds, and the harness alone
+##   builds.
+## * `-d:entrypointsManifest=<path>`, which an earlier version read, writes
+##   no file and changes nothing else.
+## * The note, read with nim-exec-protocols' reader: no id in a binary that
+##   holds `main` alone or an entry that answers none, `test/1` where the
+##   tests entry is; `readelf -n` shows it as an `EXECPROTO` note in
+##   `.note.exec-protocols`; it survives `strip`. Negative controls: with the
+##   section removed (`objcopy --remove-section`), and in a Nim program that
+##   does not use nim-entrypoints, there is none.
 ##
 ## Nothing is mocked: the compiler and the binutils (`readelf`, `strip`,
 ## `objcopy`) are real; the test fails when one is missing.
 
-import std/[json, os, sets, strutils, unittest]
+import std/[os, sets, strutils, unittest]
 
 import harness
-import ../src/entrypoints/marker
 
 const
   fixture = testsDir / "fixtures" / "choice" / "program.nim"
@@ -54,28 +59,25 @@ const
 
 var built: HashSet[string]
 
-proc manifestOf(name: string): string =
-  scratchRoot / name / (name & ".entrypoints.json")
-
 proc build(name: string; flags: varargs[string]): string =
-  ## Compiles the fixture once per name, with its manifest beside it.
+  ## Compiles the fixture once per name.
   if name notin built:
-    createDir(scratchRoot / name)
-    let r = compileProgram(fixture, name,
-      @flags & @["-d:entrypointsManifest=" & manifestOf(name)],
-      [repoDir / "src"])
+    let r = compileProgram(fixture, name, flags, [repoDir / "src"])
     checkpoint(r.output & r.errors)
     require r.code == 0
     built.incl(name)
   binaryOf(name)
 
-proc refused(name: string; flags: varargs[string]): string =
-  ## Compiles the fixture expecting a refusal; the compiler's messages.
-  let r = compileProgram(fixture, name, flags, [repoDir / "src"])
+proc refusedSource(source, name: string; flags: varargs[string]): string =
+  ## Compiles `source` expecting a refusal; the compiler's messages.
+  let r = compileProgram(source, name, flags, [repoDir / "src"])
   checkpoint(r.output & r.errors)
   check r.code != 0
   check not fileExists(binaryOf(name))
   r.output & r.errors
+
+proc refused(name: string; flags: varargs[string]): string =
+  refusedSource(fixture, name, flags)
 
 proc run(exe: string; args: varargs[string]): RunResult =
   result = runProgram(exe, @args)
@@ -88,15 +90,15 @@ proc held(name: string): seq[string] =
     if binaryHolds(name, m):
       result.add(m)
 
-proc withoutNotes(doc: JsonNode): JsonNode =
-  result = doc.copy()
-  for e in result["entries"]:
-    if e.hasKey("notes"):
-      e.delete("notes")
-
 proc tool(name: string): string =
   result = findExe(name)
   require result.len > 0
+
+proc writeSource(name, text: string): string =
+  let dir = scratchRoot / "choice_src"
+  createDir(dir)
+  result = dir / (name & ".nim")
+  writeFile(result, text)
 
 suite "test_cs_m14_r12_entry_choice":
 
@@ -107,6 +109,11 @@ suite "test_cs_m14_r12_entry_choice":
       let r = run(exe, args)
       check r.code == 0
       check r.output == "CHOICEMARKER main " & $args & "\n"
+    # a protocol argument first is refused: the binary answers none
+    let p = run(exe, "--exec-protocol=test/1", "--out=x", "--list")
+    check p.code == 64
+    check p.output == ""
+    check "it answers no protocol" in p.errors
     check held("ch_default") == @["CHOICEMARKER main"]
     for symbol in ["runTests", "entryPrelude", "entryUsageError"]:
       checkpoint(symbol)
@@ -116,8 +123,6 @@ suite "test_cs_m14_r12_entry_choice":
     check held("ch_runtime_off") == @["CHOICEMARKER main"]
     check run(binaryOf("ch_runtime_off"), "--entrypoint=tests").output ==
       "CHOICEMARKER main @[\"--entrypoint=tests\"]\n"
-    check readMarker(binaryOf("ch_runtime_off")).document ==
-      readMarker(exe).document
     # the control: the binary that holds the tests has their code, and the
     # selector's
     discard build("ch_multi", "-d:entrypoint=main,tests,tool")
@@ -137,10 +142,6 @@ suite "test_cs_m14_r12_entry_choice":
     check r.output == "CHOICEMARKER tool @[\"a\"]\n"
     r = run(exe, "--entrypoint", "tests")
     check r.code == 0 and "CHOICEMARKER test" in r.output
-    r = run(exe, "--entrypoint=list")
-    check r.code == 0
-    let list = parseJson(r.output)
-    check list == parseJson(readFile(manifestOf("ch_multi")))
     # entries the build did not name are not there
     for name in ["fuzz-len", "solo", "nonesuch"]:
       r = run(exe, "--entrypoint=" & name)
@@ -148,6 +149,27 @@ suite "test_cs_m14_r12_entry_choice":
       check ("unknown entry '" & name & "'") in r.errors
       check "main, tests, tool" in r.errors
       check "CHOICEMARKER" notin r.output
+
+  test "--entrypoint=list prints the entries for a person":
+    let exe = build("ch_multi", "-d:entrypoint=main,tests,tool")
+    let r = run(exe, "--entrypoint=list")
+    check r.code == 0
+    check r.errors == ""
+    check "CHOICEMARKER" notin r.output        # nothing ran
+    let text = r.output
+    check text.startsWith("program: the entries of this binary")   # the program's name
+    check "\nmain: run the program\n" in text
+    check "\ntests: run the program's tests\n  protocol: test/1\n" in text
+    check ("  " & qualifiedIn("choice/program", "t1") & "\n") in text
+    check "\ntool: an entry of the program's own\n" in text
+    check "fuzz-len" notin text and "solo" notin text
+    # main comes first, then the entries in registration order
+    check text.find("\nmain:") < text.find("\ntests:")
+    check text.find("\ntests:") < text.find("\ntool:")
+    # it takes no arguments
+    let extra = run(exe, "--entrypoint=list", "x")
+    check extra.code == 64
+    check extra.output == ""
 
   test "a binary with one entry takes its arguments bare":
     let exe = build("ch_tool", "-d:entrypoint=tool")
@@ -179,9 +201,6 @@ suite "test_cs_m14_r12_entry_choice":
     check "no such entry" in m
     for name in ["tests", "fuzz-len", "tool", "solo"]:
       check name in m
-    m = refused("ch_bad_solo", "-d:entrypoint=main,solo")
-    check "cannot be selected at run time" in m
-    check "-d:entrypoint=solo" in m
     m = refused("ch_bad_on", "-d:entrypointRuntime=on")
     check "takes only 'off'" in m
     m = refused("ch_bad_off", "-d:entrypointRuntime=off",
@@ -191,85 +210,124 @@ suite "test_cs_m14_r12_entry_choice":
     check fileExists(build("ch_multi", "-d:entrypoint=main,tests,tool"))
     check fileExists(build("ch_solo", "-d:entrypoint=solo"))
 
-  test "every binary has a manifest, entrypoints/2":
-    let plain = parseJson(readFile(manifestOf("ch_default")))
-    discard build("ch_default")
-    check plain["schema"].getStr == "entrypoints/2"
-    check plain["program"].getStr == "program"
-    check plain["default"].getStr == "main"
-    check plain["selector"].getBool == false
-    check plain["testOnly"].getBool == false
-    check plain["answerOption"].getStr == "--out"
-    check plain["framework"].getStr == "nim-entrypoints"
-    check plain["entries"] == %*[{"name": "main", "doc": "run the program"}]
-    discard build("ch_tests", "-d:entrypoint=tests")
-    let testOnly = parseJson(readFile(manifestOf("ch_tests")))
-    check testOnly["default"].getStr == "tests"
-    check testOnly["selector"].getBool == false
-    check testOnly["testOnly"].getBool == true
-    check testOnly["entries"].len == 1
-    check testOnly["entries"][0]["notes"] == %*["t1"]
-    check "--run-exact=<name>" in testOnly["entries"][0]["args"].getStr
-    discard build("ch_multi", "-d:entrypoint=main,tests,tool")
-    let multi = parseJson(readFile(manifestOf("ch_multi")))
-    check multi["selector"].getBool == true
-    check multi["testOnly"].getBool == false
-    var names: seq[string]
-    for e in multi["entries"]:
-      names.add(e["name"].getStr)
-    check names == @["main", "tests", "tool"]
+  test "negative: select = and out = stop the compile and say what replaced them":
+    for (knob, text) in [("select", "select = {compileTime}"),
+                         ("select_runtime", "select = {runTime}"),
+                         ("out", "out = true")]:
+      let src = writeSource("knob_" & knob, """
+import entrypoints
+entryPoint "old", doc = "an entry written for an earlier version",
+           """ & text & """:
+  echo "OLD"
+main:
+  echo "MAIN"
+""")
+      # whether or not the build names the entry: the argument is refused
+      for flags in [newSeq[string](), @["-d:entrypoint=main,old"]]:
+        let m = refusedSource(src, "ch_knob_" & knob, flags)
+        if knob.startsWith("select"):
+          check "the select knob was removed" in m
+          check "-d:entrypoint alone chooses a binary's entries" in m
+          check "delete `select = ...`" in m
+        else:
+          check "`out = true` was removed" in m
+          check "protocol = \"<id>\"" in m
+    # the control: the same entry without the knob builds and runs
+    let ok = writeSource("knob_none", """
+import entrypoints
+entryPoint "old", doc = "an entry written for an earlier version":
+  echo "OLD"
+main:
+  echo "MAIN"
+""")
+    let r = compileProgram(ok, "ch_knob_none", ["-d:entrypoint=main,old"],
+      [repoDir / "src"])
+    checkpoint(r.output & r.errors)
+    require r.code == 0
+    check run(binaryOf("ch_knob_none"), "--entrypoint=old").output == "OLD\n"
 
-  test "every binary carries its marker, read without running it":
-    for (name, flags) in [("ch_default", newSeq[string]()),
-                          ("ch_tests", @["-d:entrypoint=tests"]),
-                          ("ch_multi", @["-d:entrypoint=main,tests,tool"]),
-                          ("ch_tool", @["-d:entrypoint=tool"])]:
-      discard build(name, flags)
-      let m = readMarker(binaryOf(name))
-      checkpoint(name & ": " & $m.source & " " & m.document)
-      check m.source == msElfNote
-      check parseJson(m.document) ==
-        withoutNotes(parseJson(readFile(manifestOf(name))))
-      check "\"notes\"" notin m.document
-    # readelf sees an ELF note owned by "entrypoints"
+  test "negative: a libFuzzer harness must be its binary's only entry":
+    let m = refused("ch_llvm_multi", "-d:llvmFuzzer", "--noMain",
+      "--app:staticlib", "-d:entrypoint=main,fuzz-len")
+    check "must be the binary's only entry" in m
+    check "-d:entrypoint=fuzz-len" in m
+    let alone = refused("ch_llvm_main", "-d:llvmFuzzer", "--noMain",
+      "--app:staticlib")
+    check "pick the target with -d:entrypoint=fuzz-len" in alone
+    # a list that names entries but no fuzz target holds no harness either
+    let others = refused("ch_llvm_others", "-d:llvmFuzzer", "--noMain",
+      "--app:staticlib", "-d:entrypoint=main,tests")
+    check "pick the target with -d:entrypoint=fuzz-len" in others
+    # the control: the harness alone builds (a static library libFuzzer's
+    # own main links against)
+    let r = compileProgram(fixture, "ch_llvm_alone", ["-d:llvmFuzzer",
+      "--noMain", "--app:staticlib", "-d:entrypoint=fuzz-len"],
+      [repoDir / "src"])
+    checkpoint(r.output & r.errors)
+    check r.code == 0
+    # nim writes the static library to `-o:` as given (or with the
+    # platform's `lib` prefix and `.a` suffix)
+    var lib = binaryOf("ch_llvm_alone")
+    if not fileExists(lib):
+      lib = scratchRoot / "ch_llvm_alone" / "libch_llvm_alone.a"
+    require fileExists(lib)
+    check "LLVMFuzzerTestOneInput" in readFile(lib)
+
+  test "every binary carries a note listing its entries' protocols":
+    for (name, flags, ids) in [
+        ("ch_default", newSeq[string](), newSeq[string]()),
+        ("ch_tests", @["-d:entrypoint=tests"], @["test/1"]),
+        ("ch_multi", @["-d:entrypoint=main,tests,tool"], @["test/1"]),
+        ("ch_tool", @["-d:entrypoint=tool"], newSeq[string]()),
+        ("ch_fuzz", @["-d:entrypoint=fuzz-len"], newSeq[string]())]:
+      let exe = build(name, flags)
+      checkpoint(name)
+      check noteDocuments(exe) == 1
+      check noteFoundInSection(exe)
+      check noteIds(exe) == ids
+    # readelf sees an ELF note owned by EXECPROTO in its own section
     let notes = runProgram(tool("readelf"), ["-n", binaryOf("ch_tests")])
     check notes.code == 0
-    check ".note.entrypoints" in notes.output
-    check "entrypoints" in notes.output
+    check ".note.exec-protocols" in notes.output
+    check "EXECPROTO" in notes.output
 
-  test "the marker survives strip and is found by its magic when renamed":
-    discard build("ch_tests", "-d:entrypoint=tests")
-    let src = binaryOf("ch_tests")
-    let wanted = readMarker(src).document
-    require wanted.len > 0
+  test "the note survives strip":
+    let src = build("ch_tests", "-d:entrypoint=tests")
     let stripped = scratchRoot / "ch_tests" / "stripped"
-    var r = runProgram(tool("strip"), ["-o", stripped, src])
+    let r = runProgram(tool("strip"), ["-o", stripped, src])
     check r.code == 0
-    let s = readMarker(stripped)
-    check s.source == msElfNote
-    check s.document == wanted
+    check noteFoundInSection(stripped)
+    check noteIds(stripped) == @["test/1"]
     # the control: strip did remove something (the symbol table)
     check getFileSize(stripped) < getFileSize(src)
-    let renamed = scratchRoot / "ch_tests" / "renamed"
-    r = runProgram(tool("objcopy"), ["--rename-section",
-      ".note.entrypoints=.note.elsewhere", src, renamed])
-    check r.code == 0
-    let byScan = readMarker(renamed)
-    check byScan.source == msScan
-    check byScan.document == wanted
 
-  test "negative: no marker without the section, or without nim-entrypoints":
+  test "the removed manifest define writes no file":
+    # `-d:entrypointsManifest=<path>` named a file the compile wrote; the
+    # note replaced it, and nothing reads the define any more. A build tool
+    # that still passes it builds the same program and finds no file.
+    let manifest = scratchRoot / "ch_manifest" / "entries.json"
+    createDir(manifest.parentDir)
+    if fileExists(manifest):
+      removeFile(manifest)
+    let exe = build("ch_manifest", "-d:entrypoint=main,tests,tool",
+      "-d:entrypointsManifest=" & manifest)
+    check not fileExists(manifest)
+    check noteIds(exe) == @["test/1"]
+    check run(exe, "--entrypoint=tool", "a").output ==
+      "CHOICEMARKER tool @[\"a\"]\n"
+
+  test "negative: no note without the section, or without nim-entrypoints":
     discard build("ch_tests", "-d:entrypoint=tests")
     let removed = scratchRoot / "ch_tests" / "removed"
     let r = runProgram(tool("objcopy"), ["--remove-section",
-      ".note.entrypoints", binaryOf("ch_tests"), removed])
+      ".note.exec-protocols", binaryOf("ch_tests"), removed])
     check r.code == 0
-    check readMarker(removed).source == msNone
-    check readMarker(removed).document == ""
+    check noteDocuments(removed) == 0
+    check noteIds(removed).len == 0
+    # the control: the binary it was made from has one
+    check noteDocuments(binaryOf("ch_tests")) == 1
     # a Nim program that does not use nim-entrypoints
-    let other = scratchRoot / "ch_other.nim"
-    createDir(scratchRoot)
-    writeFile(other, "echo \"no entries\"\n")
+    let other = writeSource("ch_other", "echo \"no entries\"\n")
     let c = compileProgram(other, "ch_other", [], [])
     require c.code == 0
-    check readMarker(binaryOf("ch_other")).source == msNone
+    check noteDocuments(binaryOf("ch_other")) == 0
