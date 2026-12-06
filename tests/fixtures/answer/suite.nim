@@ -5,9 +5,14 @@
 ## sees, tests built at run time, a `tests:` block of `std/unittest` tests
 ## (one passes, one fails) and a `main:` that prints its arguments. Each test
 ## prints a marker no other test prints.
-import std/[os, unittest]
+##
+## `entrypoints` is imported before `std/unittest`, which, in the
+## metacraft-labs Nim fork, writes the program's note itself in a test-only
+## build and answers `test/1` at start-up; nim-entrypoints' claim after it
+## would stop the compile.
 import entrypoints
 import entrypoints/tests
+import std/[os, unittest]
 
 testCase "passes":
   echo "ANSWERMARKER passes"

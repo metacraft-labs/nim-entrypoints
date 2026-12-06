@@ -38,7 +38,11 @@ import std/[json, os, strutils, unittest]
 
 import harness
 
-const header = "import std/unittest\nimport entrypoints\nimport entrypoints/tests\n"
+# `entrypoints` before `std/unittest`: a std/unittest that answers `test/1`
+# at start-up in a test-only build (the metacraft-labs Nim fork's) writes the
+# program's note when it is imported, and nim-entrypoints' claim after it
+# stops the compile.
+const header = "import entrypoints\nimport entrypoints/tests\nimport std/unittest\n"
 
 proc program(name, text: string): string =
   ## Writes `text` as `<scratch>/names_src/<name>.nim`.

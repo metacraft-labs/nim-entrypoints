@@ -5,9 +5,15 @@
 ## tests ran and which bodies are in a binary. The test writes variants of
 ## this file (an edited ``beta``, a ``gamma`` that does not compile) by
 ## replacing whole lines.
-import std/unittest
+##
+## ``entrypoints`` is imported before ``std/unittest``: nim-entrypoints claims
+## the program's Executable Protocol Note when it is imported, and a
+## ``std/unittest`` that writes the note itself in a test-only build (the
+## metacraft-labs Nim fork's) answers ``test/1`` at start-up, so a claim after
+## it stops the compile.
 import entrypoints
 import entrypoints/tests
+import std/unittest
 
 testCase "alpha":
   echo "ONETESTMARKER alpha"

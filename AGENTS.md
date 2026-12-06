@@ -103,8 +103,10 @@ the note's writer, reader and protocol ids). clispec
   binaries with one entry and several, an id passed to `main`
   (`addMainProtocol`, also from another module's macro), a library's id
   added before and after `import entrypoints` through nim-exec-protocols'
-  registry (one note), unknown ids (64,
-  also in a binary that answers none), and the compile-time refusals.
+  registry (one note), a library that answers at start-up imported first
+  (refused at the claim; control: `entrypoints` first, one note), unknown
+  ids (64, also in a binary that answers none), and the compile-time
+  refusals.
 - `tests/test_cs_m14_r12_test_names.nim`: qualified names, short names and
   ids; repeated names; ambiguous and unknown selections (64 naming the
   candidates); package and module derivation.
@@ -150,6 +152,10 @@ the note's writer, reader and protocol ids). clispec
   `killall`), and every run has a deadline (`runProgram`).
 - **Dependencies are found, never faked.** A missing dependency fails the test
   that needs it with a message that says where to set it.
+- **Import `entrypoints` first** in fixtures and examples: before
+  `std/unittest` and any other library that answers a protocol at start-up.
+  The metacraft-labs Nim fork's `std/unittest` writes the note in a
+  test-only build, and nim-entrypoints' claim after it stops the compile.
 - Every Nim compile keeps its nimcache inside the checkout (`config.nims`).
   The Justfile passes `--skipParentCfg`, so each recipe names its own
   `--nimcache:` under `.nimcache/`. The tests build fixtures under

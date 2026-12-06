@@ -247,6 +247,19 @@ entry's `test/1`), the compile stops, names the statement that wrote the
 note and says to import `entrypoints` before it. A program that imports
 nim-entrypoints but has no `main:` block has no note.
 
+**Import `entrypoints` first.** Import `entrypoints` before `std/unittest`
+and before any other library that answers a protocol at start-up, or before
+the first module that imports one. Such a library answers its ids from the
+code it runs when it is initialised, before the program's main code: a test
+framework that runs its tests then does, as the metacraft-labs Nim fork's
+`std/unittest` does in a test-only build (`-d:entrypoint=tests`). It says so
+when it writes the note (`programNote(..., answersAtStartup = true)`), and
+nim-entrypoints' claim after it stops the compile wherever the import sits,
+after the library's last `suite` too, naming both modules: the program would
+otherwise answer `test/1` twice. Nim's own `std/unittest` writes no note, so
+the order does not matter with it, but a program written in this order
+builds with both.
+
 **For a person**, `--entrypoint=list` (a binary with more than one entry)
 prints the binary's entries as text: each one's doc, protocol, arguments and
 notes (the tests' qualified names, for the tests entry).
@@ -441,11 +454,14 @@ checks itself.
 - A framework that reads the process's arguments itself sees the selector or
   the protocol arguments as a test filter that nothing matches, so every
   test is skipped and the run passes. Give such a framework `frameworkArgs()`
-  instead, or
-  turn its argument reading off: with `std/unittest` call
-  `disableParamFiltering()` first in the block. unittest2 needs nothing when
-  it is used through `compat/testutils/moduletests` (below), which hands it
-  the entry's arguments.
+  instead, or turn its argument reading off. Nim's own `std/unittest` reads
+  the arguments itself, so call `disableParamFiltering()` first in the block.
+  The metacraft-labs Nim fork's `std/unittest` needs nothing: in a program
+  with nim-entrypoints it reads no argument and takes `frameworkArgs()` as
+  its filters itself (calling `disableParamFiltering()` there only drops
+  those filters). unittest2 needs nothing when it is used through
+  `compat/testutils/moduletests` (below), which hands it the entry's
+  arguments.
 
 ## Fuzz targets
 

@@ -178,9 +178,9 @@
 ## A framework that reads the process's arguments itself sees the selector
 ## (or the protocol arguments) as a test filter that nothing matches, so
 ## every test is skipped and the run passes. Give it ``frameworkArgs()`` or
-## turn its argument reading off (``disableParamFiltering()`` for
-## ``std/unittest``). ``compat/testutils/moduletests`` does this for
-## unittest2.
+## turn its argument reading off (``disableParamFiltering()`` for Nim's own
+## ``std/unittest``; the metacraft-labs Nim fork's takes ``frameworkArgs()``
+## itself). ``compat/testutils/moduletests`` does this for unittest2.
 
 import std/[compilesettings, exitprocs, macros, monotimes, os, strutils, times]
 import ../entrypoints
