@@ -118,6 +118,16 @@
 ## answers itself (``addMainProtocol``, for a program whose own command line
 ## answers one, such as clispec's completion request).
 ##
+## It is the program's one note. This module claims it when it is imported
+## (nim-exec-protocols' ``claimNoteOwner``), so a library that answers a
+## protocol itself adds its id to the program's ids (``addProgramProtocol``;
+## ``addMainProtocol`` is the same) instead of writing a note. A library
+## whose statement comes before ``import entrypoints`` cannot know that
+## nim-entrypoints will come and writes the note itself; ``main:`` then
+## writes nothing more when the binary answers exactly the ids that note
+## lists, and otherwise stops the compile, saying to import this module
+## before that statement.
+##
 ## In every binary with a ``main:`` block, the first argument
 ## ``--exec-protocol=<id>`` selects the entry that answers ``id``, in a
 ## binary with one entry or several, and the protocol's arguments follow
@@ -132,7 +142,8 @@
 import std/[compilesettings, exitprocs, macros, os, strutils]
 from exec_protocols/ids import isProtocolId, parseExecProtocolArgument,
   exitUsage, exitSoftware
-from exec_protocols/writer import execProtocolNote
+from exec_protocols/registry import addProgramProtocol, claimNoteOwner,
+  programProtocols, programNote
 
 func parseEntryList(s: string): seq[string] =
   ## The names of ``-d:entrypoint=<name>[,<name>...]``, as written.
@@ -227,8 +238,15 @@ type
 var
   entryRegistry {.compileTime.}: seq[EntryDef]
   registryClosed {.compileTime.}: bool
-  mainProtocols {.compileTime.}: seq[string]
-    ## The ids ``main`` answers itself (``addMainProtocol``).
+
+# nim-entrypoints writes the program's one Executable Protocol Note, in
+# `main:`, where every id is known. It claims the note as soon as it is
+# imported, so a library that answers a protocol itself and comes later
+# (clispec's own command line, a test framework) adds its id to the
+# program's ids (nim-exec-protocols' `addProgramProtocol`) instead of
+# writing a note of its own. The ids `main` answers itself are those ids.
+static:
+  claimNoteOwner("nim-entrypoints", "entrypoints")
 
 func validEntryName(name: string): bool =
   if name.len == 0 or name[0] notin {'a'..'z'}:
@@ -290,25 +308,23 @@ proc registerEntry*(name, doc, args: string; protocol = ""): int
 proc addMainProtocol*(id: string) {.compileTime.} =
   ## Declares that the program's ``main`` answers the protocol ``id``
   ## itself: its own command-line parser recognises
-  ## ``--exec-protocol=<id>`` as its first argument (clispec does this for
-  ## ``complete-request/1``). When the binary holds ``main``, the id is
-  ## listed in its Executable Protocol Note, and a process started with
+  ## ``--exec-protocol=<id>`` as its first argument. It adds ``id`` to the
+  ## program's ids, as nim-exec-protocols' ``addProgramProtocol`` does,
+  ## which is what a library that answers a protocol itself calls (clispec
+  ## does for ``complete-request/1``), whether or not the program uses this
+  ## library. When the binary holds ``main``, the program's ids are listed
+  ## in its Executable Protocol Note, and a process started with
   ## ``--exec-protocol=<id>`` first runs ``main`` with every argument
   ## unchanged, unless an entry of the binary declares the same id, which
   ## then answers it. Call it in a ``static:`` block (or from a macro) before
-  ## ``main:``; a library that may or may not be used with this one tests
-  ## ``when declared(addMainProtocol)`` first, in code it emits into the
-  ## main module, which imports this module for ``main:`` (``declared``
-  ## sees only the module the test is in: in a module that does not import
-  ## this one it is false, and an id never declared here is refused with 64).
+  ## ``main:``.
   if registryClosed:
     error("entrypoints: addMainProtocol('" & id & "') after `main:`; the " &
       "note is written when `main:` closes the registry")
   if not isProtocolId(id):
     error("entrypoints: addMainProtocol: '" & id & "' is not a protocol id " &
       "(<name>/<major>, such as complete-request/1)")
-  if id notin mainProtocols:
-    mainProtocols.add(id)
+  addProgramProtocol(id, "addMainProtocol")
 
 proc addEntryNote*(name, note: string) {.compileTime.} =
   ## Adds a line to the notes the list shows for entry ``name`` (the tests
@@ -713,7 +729,7 @@ macro main*(rest: varargs[untyped]): untyped =
       targets.add(e.name)
   var mainIds: seq[string]
   if "main" in enabledEntries:
-    for id in mainProtocols:
+    for id in programProtocols():
       if id notin ids:
         ids.add(id)
         targets.add("main")
@@ -727,8 +743,13 @@ macro main*(rest: varargs[untyped]): untyped =
 
   # The note goes into every binary with a `main:`, listing no id when the
   # binary answers none; and every binary refuses a protocol argument whose
-  # id its note does not list.
-  var dispatch = newStmtList(execProtocolNote(ids))
+  # id its note does not list. It is the program's one note: when a library
+  # wrote it before this module was imported, listing these same ids,
+  # `programNote` returns nothing and that note stands; listing other ids,
+  # the compile stops and says to import this module before that library's
+  # statement (nim-exec-protocols' registry).
+  let noteAt = if rest.len > 0: rest[^1] else: newEmptyNode()
+  var dispatch = newStmtList(programNote("nim-entrypoints", ids, noteAt))
   if ids.len > 0:
     var idList = nnkBracket.newTree()
     var targetList = nnkBracket.newTree()

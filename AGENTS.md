@@ -36,8 +36,9 @@ the note's writer, reader and protocol ids). clispec
   (`enabledEntries`, `multiEntry`, `onlyEntry`), the compile-time registry
   (`registerEntry`, `addEntryNote`, `addEntryMark`, `expectEntryNote`,
   `setEntryProc`, `addMainProtocol`), `entryPoint`, `main:` (closes the
-  registry, embeds the Executable Protocol Note through nim-exec-protocols'
-  writer, emits the dispatcher and the `--entrypoint=list` text), the
+  registry, writes the program's one Executable Protocol Note through
+  nim-exec-protocols' registry, which this module claims when imported,
+  emits the dispatcher and the `--entrypoint=list` text), the
   run-time selection (`entryCall`, `entryArgs`, `entryProtocol`,
   `selectedEntry`, `entryPrelude`: the protocol argument, then the
   selector) and `writeAnswer`.
@@ -100,7 +101,9 @@ the note's writer, reader and protocol ids). clispec
 - `tests/test_cs_m14_r12_protocol_dispatch.nim` (fixture
   `tests/fixtures/dispatch/program.nim`): `--exec-protocol=<id>` dispatch in
   binaries with one entry and several, an id passed to `main`
-  (`addMainProtocol`, also from another module's macro), unknown ids (64,
+  (`addMainProtocol`, also from another module's macro), a library's id
+  added before and after `import entrypoints` through nim-exec-protocols'
+  registry (one note), unknown ids (64,
   also in a binary that answers none), and the compile-time refusals.
 - `tests/test_cs_m14_r12_test_names.nim`: qualified names, short names and
   ids; repeated names; ambiguous and unknown selections (64 naming the

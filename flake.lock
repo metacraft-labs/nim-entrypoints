@@ -2656,11 +2656,11 @@
     "nim-exec-protocols": {
       "flake": false,
       "locked": {
-        "lastModified": 1796553920,
-        "narHash": "sha256-P/IzYb0JDuSgz4wfFztdwobCIP0xVwPjP1ZsA+QBrVs=",
+        "lastModified": 1796568498,
+        "narHash": "sha256-8Zp/nd6qaUBpYMmW3QWinjXXI5g28nxE7ZSbi63oVBA=",
         "owner": "metacraft-labs",
         "repo": "nim-exec-protocols",
-        "rev": "13b0d78cf63441a8a20026deedc26a40cfcd94c0",
+        "rev": "47ea2e3f56d4b665913601c38f5d32b5d153ad48",
         "type": "github"
       },
       "original": {

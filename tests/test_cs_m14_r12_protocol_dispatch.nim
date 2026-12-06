@@ -39,6 +39,15 @@
 ##   main module, which imports `entrypoints`; the id is listed and reaches
 ##   `main`. Control: the same macro in a program without nim-entrypoints
 ##   compiles to nothing (no note).
+## * One note, whatever the order: a library that answers a protocol itself
+##   through nim-exec-protocols' registry (`addProgramProtocol`, and a note
+##   of its own only when no owner claimed it) adds its id after
+##   `import entrypoints`, or before it: either way the binary carries one
+##   note listing the id once (also when `addMainProtocol` adds it again),
+##   and the id reaches `main`. Before the import, an entry's id (the tests
+##   entry's `test/1`) cannot join the note the library already wrote: the
+##   compile stops and names the fix (control: the import first builds,
+##   one note with both ids). Control: the library alone writes its note.
 ## * Refused at compile time: two entries of one binary that answer one id
 ##   (control: the same program building either alone), a protocol that is
 ##   not an id, `addMainProtocol` with a malformed id or after `main:`.
@@ -76,11 +85,15 @@ proc writeSource(name, text: string): string =
   result = dir / (name & ".nim")
   writeFile(result, text)
 
-proc refusedSource(source, name: string; flags: varargs[string]): string =
-  let r = compileProgram(source, name, flags, [repoDir / "src"])
-  checkpoint(r.output & r.errors)
-  check r.code != 0
-  r.output & r.errors
+# A template, not a procedure: `check` marks the running test as failed only
+# where it expands inside the test's body; in a procedure it sets the
+# process's exit code and the test still reads OK.
+template refusedSource(source, name: string; flags: varargs[string]): string =
+  block:
+    let r = compileProgram(source, name, flags, [repoDir / "src"])
+    checkpoint(r.output & r.errors)
+    check r.code != 0
+    r.output & r.errors
 
 suite "test_cs_m14_r12_protocol_dispatch":
 
@@ -263,9 +276,9 @@ static: addMainProtocol("complete-request/1")
       refusedSource(late, "dp_late_main_id")
 
   test "a library declares main's id through the hook it tests for":
-    # What a command-line library does for its completion request: its
-    # macro, called in the main module, emits the guarded declaration.
-    discard writeSource("ownline", """
+    # The guarded declaration a library could emit into the main module,
+    # which imports `entrypoints`: still honoured.
+    discard writeSource("ownline_guarded", """
 import std/macros
 macro ownCommandLine*(): untyped =
   parseStmt("when declared(addMainProtocol):\n" &
@@ -273,7 +286,7 @@ macro ownCommandLine*(): untyped =
 """)
     let withEp = writeSource("hook_with", """
 import entrypoints
-import ownline
+import ownline_guarded
 ownCommandLine()
 main:
   echo "DISPATCHMARKER main proto=", entryProtocol(), " args=", entryArgs()
@@ -290,7 +303,7 @@ main:
     # the control: without nim-entrypoints the guard is false, and the
     # program builds and runs as it is
     let without = writeSource("hook_without", """
-import ownline
+import ownline_guarded
 ownCommandLine()
 echo "DISPATCHMARKER plain"
 """)
@@ -300,3 +313,115 @@ echo "DISPATCHMARKER plain"
     check noteDocuments(binaryOf("dp_hook_without")) == 0
     r = run(binaryOf("dp_hook_without"))
     check r.output == "DISPATCHMARKER plain\n"
+
+  # A library that answers a protocol itself, as clispec's own command line
+  # does, through nim-exec-protocols' registry: it adds the id to the
+  # program's ids, and writes the note itself only when no owner claimed
+  # it. nim-entrypoints claims the note when it is imported, so whatever
+  # the order of the library's statement and `import entrypoints`, the
+  # binary carries one note that lists the id once.
+  const ownline = """
+import std/macros
+import exec_protocols/registry
+macro ownCommandLine*(at: untyped): untyped =
+  addProgramProtocol("complete-request/1", "ownline's ownCommandLine", at)
+  if programNoteOwner() == "":
+    result = programNote("ownline's ownCommandLine", programProtocols(), at)
+  else:
+    result = newStmtList()
+"""
+  const mainBody = """
+main:
+  echo "DISPATCHMARKER main proto=", entryProtocol(), " args=", entryArgs()
+"""
+
+  # A template, not a procedure: `check` marks the test that runs it as
+  # failed only when it expands inside the test's body.
+  template checkOneNoteToMain(name: string) =
+    let exe = binaryOf(name)
+    check noteDocuments(exe) == 1
+    check noteIds(exe) == @["complete-request/1"]
+    check noteFoundInSection(exe)
+    let r1 = run(exe, "--exec-protocol=complete-request/1", "bash", "x")
+    check r1.code == 0
+    check r1.output == line("main", "complete-request/1",
+      ["--exec-protocol=complete-request/1", "bash", "x"])
+    let r = run(exe, "--exec-protocol=x-other/1")
+    check r.code == 64
+    check r.output == ""
+    check "it answers: complete-request/1" in r.errors
+
+  test "a library's id added after `import entrypoints`: one note":
+    discard writeSource("ownline", ownline)
+    let src = writeSource("reg_after", """
+import entrypoints
+import ownline
+ownCommandLine("here")
+static: addMainProtocol("complete-request/1")
+""" & mainBody)
+    let c = compileProgram(src, "dp_reg_after", [], [repoDir / "src"])
+    checkpoint(c.output & c.errors)
+    require c.code == 0
+    checkOneNoteToMain("dp_reg_after")
+
+  test "a library's id added before `import entrypoints`: one note":
+    discard writeSource("ownline", ownline)
+    let src = writeSource("reg_before", """
+import ownline
+ownCommandLine("here")
+import entrypoints
+""" & mainBody)
+    let c = compileProgram(src, "dp_reg_before", [], [repoDir / "src"])
+    checkpoint(c.output & c.errors)
+    require c.code == 0
+    checkOneNoteToMain("dp_reg_before")
+
+  test "before `import entrypoints`, an entry's id cannot join the note":
+    # The library wrote the note before nim-entrypoints was imported, and
+    # the tests entry answers test/1, which that note does not list: the
+    # compile stops and names the fix. Control: the same program with the
+    # import first builds and lists both ids in one note.
+    discard writeSource("ownline", ownline)
+    let late = writeSource("reg_before_tests", """
+import ownline
+ownCommandLine("here")
+import entrypoints
+import entrypoints/tests
+testCase "t1":
+  echo "T1"
+""" & mainBody)
+    let m = refusedSource(late, "dp_reg_before_tests",
+      "-d:entrypoint=main,tests")
+    check "nim-entrypoints writes this program's Executable Protocol " &
+      "Note, listing test/1, complete-request/1, but ownline's " &
+      "ownCommandLine already wrote it at " in m
+    check "reg_before_tests.nim(2, 16), listing complete-request/1" in m
+    check "import entrypoints (or a module that imports it) before " in m
+    let first = writeSource("reg_first_tests", """
+import entrypoints
+import entrypoints/tests
+import ownline
+ownCommandLine("here")
+testCase "t1":
+  echo "T1"
+""" & mainBody)
+    let c = compileProgram(first, "dp_reg_first_tests",
+      ["-d:entrypoint=main,tests"], [repoDir / "src"])
+    checkpoint(c.output & c.errors)
+    require c.code == 0
+    let exe = binaryOf("dp_reg_first_tests")
+    check noteDocuments(exe) == 1
+    check noteIds(exe) == @["complete-request/1", "test/1"]
+
+  test "the control: the library alone writes its own note":
+    discard writeSource("ownline", ownline)
+    let alone = writeSource("reg_alone", """
+import ownline
+ownCommandLine("here")
+echo "DISPATCHMARKER plain"
+""")
+    let c = compileProgram(alone, "dp_reg_alone", [], [])
+    checkpoint(c.output & c.errors)
+    require c.code == 0
+    check noteDocuments(binaryOf("dp_reg_alone")) == 1
+    check noteIds(binaryOf("dp_reg_alone")) == @["complete-request/1"]

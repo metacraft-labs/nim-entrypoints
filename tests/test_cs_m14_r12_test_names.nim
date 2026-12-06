@@ -77,22 +77,28 @@ proc listing(exe: string): seq[(string, string, string)] =
   for t in parseJson(readAnswer(path))["tests"]:
     result.add((t["name"].getStr, t["qualified"].getStr, t["id"].getStr))
 
-proc ranOne(exe, test, marker: string) =
+# Templates, not procedures: `check` marks the running test as failed only
+# where it expands inside the test's body; in a procedure it sets the
+# process's exit code and the test still reads OK.
+template ranOne(exe, test, marker: string) =
   ## `--run-exact=<test>` runs exactly the test that prints `marker`.
-  let path = answerFile(exe.extractFilename & "_one")
-  let r = run(exe, "--exec-protocol=test/1", "--out=" & path,
-    "--run-exact=" & test)
-  check r.code == 0
-  check marker in r.output
-  check parseJson(readAnswer(path))["tests"].len == 1
+  block:
+    let path = answerFile(exe.extractFilename & "_one")
+    let r = run(exe, "--exec-protocol=test/1", "--out=" & path,
+      "--run-exact=" & test)
+    check r.code == 0
+    check marker in r.output
+    check parseJson(readAnswer(path))["tests"].len == 1
 
-proc refusedSelection(exe, test: string): RunResult =
+template refusedSelection(exe, test: string): RunResult =
   ## `--run-exact=<test>` that must be refused: 64, no document.
-  let path = answerFile(exe.extractFilename & "_refused")
-  result = run(exe, "--exec-protocol=test/1", "--out=" & path,
-    "--run-exact=" & test)
-  check result.code == 64
-  check not fileExists(path)
+  block:
+    let path = answerFile(exe.extractFilename & "_refused")
+    let r = run(exe, "--exec-protocol=test/1", "--out=" & path,
+      "--run-exact=" & test)
+    check r.code == 64
+    check not fileExists(path)
+    r
 
 suite "test_cs_m14_r12_test_names":
 

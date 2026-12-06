@@ -68,15 +68,19 @@ proc build(name: string; flags: varargs[string]): string =
     built.incl(name)
   binaryOf(name)
 
-proc refusedSource(source, name: string; flags: varargs[string]): string =
+# A template, not a procedure: `check` marks the running test as failed only
+# where it expands inside the test's body; in a procedure it sets the
+# process's exit code and the test still reads OK.
+template refusedSource(source, name: string; flags: varargs[string]): string =
   ## Compiles `source` expecting a refusal; the compiler's messages.
-  let r = compileProgram(source, name, flags, [repoDir / "src"])
-  checkpoint(r.output & r.errors)
-  check r.code != 0
-  check not fileExists(binaryOf(name))
-  r.output & r.errors
+  block:
+    let r = compileProgram(source, name, flags, [repoDir / "src"])
+    checkpoint(r.output & r.errors)
+    check r.code != 0
+    check not fileExists(binaryOf(name))
+    r.output & r.errors
 
-proc refused(name: string; flags: varargs[string]): string =
+template refused(name: string; flags: varargs[string]): string =
   refusedSource(fixture, name, flags)
 
 proc run(exe: string; args: varargs[string]): RunResult =

@@ -206,8 +206,10 @@ binary, removes it.
 
 **A program's own command line.** A program whose own parser answers a
 protocol (clispec does for `complete-request/1`, the completion request of
-the program's own command line) declares it before `main:` with
-`addMainProtocol`:
+the program's own command line) adds the id to the program's ids before
+`main:`. A library does it through nim-exec-protocols' registry, which works
+whether or not the program uses nim-entrypoints; `addMainProtocol` is the
+same call for a program that does:
 
 ```nim
 static: addMainProtocol("complete-request/1")
@@ -216,14 +218,34 @@ static: addMainProtocol("complete-request/1")
 When the binary holds `main`, the id is in its note, and a process started
 with `--exec-protocol=complete-request/1` first runs `main` with every
 argument unchanged, unless an entry of the binary answers the same id, which
-then answers it. A library that may or may not be used with nim-entrypoints
-tests `when declared(addMainProtocol)` first. `declared` sees only the
-module where the test is written, so a library emits that test into the
-main module (from the macro the main module calls, ahead of `main:`), where
-`import entrypoints` is in scope because `main:` needs it; emitted into a
-module that does not import `entrypoints`, it is false although the program
-uses nim-entrypoints, and nim-entrypoints, which was never told the id,
-refuses it with 64.
+then answers it.
+
+**One note per program.** nim-entrypoints writes the program's one note in
+`main:`, and claims it (nim-exec-protocols' `claimNoteOwner`) as soon as it
+is imported. A library that answers a protocol itself adds its id with
+`addProgramProtocol` and writes a note of its own only when no owner has
+claimed it, so a program without nim-entrypoints still has its note:
+
+```nim
+import exec_protocols/registry
+
+macro ownCommandLine*(at: untyped): untyped =
+  addProgramProtocol("complete-request/1", "mylib's ownCommandLine", at)
+  if programNoteOwner() == "":
+    result = programNote("mylib's ownCommandLine", programProtocols(), at)
+    # ... and refuse an --exec-protocol=<id> the note does not list
+  else:
+    result = newStmtList()
+```
+
+Called after `import entrypoints`, the id joins nim-entrypoints' note. Called
+before it, the library writes the note first (the compiler cannot wait for
+modules imported later); `main:` then writes nothing more when the binary
+answers exactly the ids that note lists, so the program still carries one
+note. When the binary would answer more (an entry's id, such as the tests
+entry's `test/1`), the compile stops, names the statement that wrote the
+note and says to import `entrypoints` before it. A program that imports
+nim-entrypoints but has no `main:` block has no note.
 
 **For a person**, `--entrypoint=list` (a binary with more than one entry)
 prints the binary's entries as text: each one's doc, protocol, arguments and
