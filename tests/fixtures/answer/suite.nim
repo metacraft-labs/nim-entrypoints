@@ -6,10 +6,8 @@
 ## (one passes, one fails) and a `main:` that prints its arguments. Each test
 ## prints a marker no other test prints.
 ##
-## `entrypoints` is imported before `std/unittest`, which, in the
-## metacraft-labs Nim fork, writes the program's note itself in a test-only
-## build and answers `test/1` at start-up; nim-entrypoints' claim after it
-## would stop the compile.
+## `entrypoints` is imported before `std/unittest`. The order does not
+## change the program's note.
 import entrypoints
 import entrypoints/tests
 import std/[os, unittest]

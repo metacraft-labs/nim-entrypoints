@@ -48,13 +48,6 @@
 ##   entry's `test/1`) cannot join the note the library already wrote: the
 ##   compile stops and names the fix (control: the import first builds,
 ##   one note with both ids). Control: the library alone writes its note.
-## * A library that answers its ids at start-up (a test framework that
-##   runs its tests when it is initialised, as the metacraft-labs Nim fork's
-##   `std/unittest` does in a test-only build) and wrote the note before
-##   `import entrypoints`, here after its last `suite`: the compile stops at
-##   nim-entrypoints' claim with the registry's message, naming both
-##   modules and the fix, since the program would answer `test/1` twice.
-##   Control: `import entrypoints` first builds, one note listing `test/1`.
 ## * Refused at compile time: two entries of one binary that answer one id
 ##   (control: the same program building either alone), a protocol that is
 ##   not an id, `addMainProtocol` with a malformed id or after `main:`.
@@ -419,67 +412,6 @@ testCase "t1":
     let exe = binaryOf("dp_reg_first_tests")
     check noteDocuments(exe) == 1
     check noteIds(exe) == @["complete-request/1", "test/1"]
-
-  # A stand-in for a test framework that answers `test/1` from its own
-  # start-up code: imported before any owner claimed the note, it writes
-  # the note and tells the registry it answers at start-up
-  # (`answersAtStartup`), as the metacraft-labs Nim fork's `std/unittest`
-  # does in a test-only build. Its `suite` only runs the body.
-  const startupLib = """
-import std/macros
-import exec_protocols/registry
-macro writeStartupNote(at: untyped): untyped =
-  if programNoteOwner() == "":
-    addProgramProtocol("test/1", "startuplib", at)
-    result = programNote("startuplib", programProtocols(), at,
-      answersAtStartup = true)
-  else:
-    result = newStmtList()
-writeStartupNote(here)
-template suite*(name: string; body: untyped) =
-  body
-"""
-
-  test "negative: imported after a start-up answerer's last suite, the compile stops":
-    discard writeSource("startuplib", startupLib)
-    let late = writeSource("startup_late", """
-import startuplib
-suite "s":
-  echo "DISPATCHMARKER suite"
-import entrypoints
-import entrypoints/tests
-testCase "t1":
-  echo "T1"
-""" & mainBody)
-    let m = refusedSource(late, "dp_startup_late", "-d:entrypoint=tests")
-    check "nim-entrypoints (entrypoints) answers this program's protocols, " &
-      "but startuplib was imported before entrypoints: it already wrote " &
-      "the program's Executable Protocol Note at " in m
-    check ", listing test/1, and answers test/1 itself when the program " &
-      "starts, so the program would have two answerers" in m
-    check "import entrypoints (or a module that imports it) before " &
-      "startuplib" in m
-    check not fileExists(binaryOf("dp_startup_late"))
-
-  test "the control: `import entrypoints` before a start-up answerer, one note":
-    discard writeSource("startuplib", startupLib)
-    let first = writeSource("startup_first", """
-import entrypoints
-import entrypoints/tests
-import startuplib
-suite "s":
-  echo "DISPATCHMARKER suite"
-testCase "t1":
-  echo "T1"
-""" & mainBody)
-    let c = compileProgram(first, "dp_startup_first",
-      ["-d:entrypoint=tests"], [repoDir / "src"])
-    checkpoint(c.output & c.errors)
-    require c.code == 0
-    let exe = binaryOf("dp_startup_first")
-    check noteDocuments(exe) == 1
-    check noteIds(exe) == @["test/1"]
-    check noteFoundInSection(exe)
 
   test "the control: the library alone writes its own note":
     discard writeSource("ownline", ownline)
