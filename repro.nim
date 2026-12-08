@@ -59,6 +59,8 @@ const entrypointsTests = [
     runsCompiler: true),
   EntrypointsTest(source: "tests/test_cs_m14_r12_protocol_dispatch.nim",
     runsCompiler: true),
+  EntrypointsTest(source: "tests/test_cs_m14_r12_registered_tests.nim",
+    runsCompiler: true),
   EntrypointsTest(source: "tests/test_cs_m14_r12_test_names.nim",
     runsCompiler: true),
   EntrypointsTest(source: "tests/test_cs_m14_r12_test_protocol.nim",

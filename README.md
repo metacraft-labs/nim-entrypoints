@@ -450,6 +450,40 @@ checks itself.
   `compat/testutils/moduletests` (below), which hands it the entry's
   arguments.
 
+### Tests a framework registers
+
+The metacraft-labs Nim fork's `std/unittest`, in a test-only build
+(`-d:entrypoint=tests`), does not run its `suite` and `test` where they are
+declared: it registers them, the module's other code runs once when the
+program starts, and whichever library owns the program's arguments runs the
+tests on request. A suite's body runs once to list its tests and once more
+for each of its tests that runs, with only that test's body running then
+(see the fork's `std/unittest` documentation, "Deferred tests"). In a
+program that imports nim-entrypoints that is the tests entry:
+
+- `main:` takes the registered tests before anything reads the arguments,
+  so `std/unittest` does not answer by itself (taking them lists them). The
+  entry lists them after its own tests, in `std/unittest`'s order, with
+  the same three names as every other test, and runs each selected one on
+  its own, in the order
+  given; a run of every test runs them with the `testCase`s. `--run`
+  matches them by name, as it matches a `testCase`; `--list-test-cases`
+  leaves them out, and a `-d:entrypointsTest=<name>` binary does not hold
+  them.
+- A `std/unittest` test inside a `tests:` block is not registered: the block
+  runs after the tests were taken, so the test runs where it is declared, as
+  part of the block, under the block's rules above. A loop of tests there
+  runs each test as the loop declares it; `std/unittest` refuses such a loop
+  only outside a suite where it would register the tests, and a `tests:`
+  block tells it that its tests run where they are declared.
+- Import `entrypoints` before or after `std/unittest`: either way the
+  program has one answerer and one note. A `suite` or `test` that comes
+  after `main:` would never run, so it stops the compile.
+- `std/unittest` says at compile time that the program has such tests, and
+  only then does `main:` compile the code that takes them
+  (`entrypoints/unittest_registered`): with any other `std/unittest`, or in
+  another build, nothing changes.
+
 ## Fuzz targets
 
 ```nim

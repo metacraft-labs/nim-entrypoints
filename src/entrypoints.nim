@@ -139,7 +139,7 @@
 ## never a run of the program with arguments it does not expect. Anywhere
 ## but first, ``--exec-protocol`` is an ordinary argument.
 
-import std/[compilesettings, exitprocs, macros, os, strutils]
+import std/[compilesettings, exitprocs, macrocache, macros, os, strutils]
 from exec_protocols/ids import isProtocolId, parseExecProtocolArgument,
   exitUsage, exitSoftware
 from exec_protocols/registry import addProgramProtocol, claimNoteOwner,
@@ -681,6 +681,29 @@ macro entryPoint*(name: static string; rest: varargs[untyped]): untyped =
   result = newStmtList(newProc(name = p, params = [ident"int"], body = o.body,
     procType = nnkProcDef))
 
+const unittestDeferredTests = CacheTable"std.unittest.deferred-tests/1"
+  ## The record the metacraft-labs Nim fork's ``std/unittest`` keeps at
+  ## compile time in a test-only build (``-d:entrypoint=tests``): its
+  ## ``declared`` entry says that the program declares tests that
+  ## ``std/unittest`` registers and runs only on request, and an owner of
+  ## the program's arguments sets ``taken`` (``[owner, place]``) where it
+  ## takes them, after which a ``suite`` or ``test`` stops the compile.
+  ## Another ``std/unittest`` never sets it.
+
+template registeredTestsDeclared(): bool =
+  # A template, not a procedure: a compile-time procedure called with only
+  # constants is evaluated once, where the compiler meets the call.
+  unittestDeferredTests.hasKey("declared")
+
+proc takeRegisteredTestsHere(at: NimNode) {.compileTime.} =
+  ## Records that ``main:`` (at ``at``) takes the registered tests.
+  var place = "(unknown position)"
+  if not at.isNil and at.kind != nnkEmpty:
+    let info = at.lineInfoObj
+    place = info.filename & "(" & $info.line & ", " & $(info.column + 1) & ")"
+  unittestDeferredTests["taken"] = nnkBracket.newTree(
+    newLit("nim-entrypoints' main:"), newLit(place))
+
 macro main*(rest: varargs[untyped]): untyped =
   ## The program's ordinary entry. ``main:`` closes the registry, embeds the
   ## binary's Executable Protocol Note and emits the dispatcher, so it comes
@@ -750,6 +773,27 @@ macro main*(rest: varargs[untyped]): untyped =
   # statement (nim-exec-protocols' registry).
   let noteAt = if rest.len > 0: rest[^1] else: newEmptyNode()
   var dispatch = newStmtList(programNote("nim-entrypoints", ids, noteAt))
+
+  # The tests a test framework registered in a test-only build, for the
+  # tests entry to run (see "Tests a framework registers" in
+  # `entrypoints/tests`). The framework says at compile time that the
+  # program has such tests, so a program without them compiles none of
+  # this. The entry takes them before anything reads the arguments.
+  # (The registry is read in a loop, not by `registryIndex("tests")`: a
+  # compile-time procedure called with a constant is folded before the
+  # registry is filled.)
+  var testsEntryHeld = false
+  for e in held:
+    if e.name == "tests":
+      testsEntryHeld = true
+  if testsEntryHeld:
+    # From here on a test that registers would never run: such a test
+    # stops the compile (the framework reads this mark).
+    takeRegisteredTestsHere(noteAt)
+  if testsEntryHeld and registeredTestsDeclared():
+    result.add nnkImportStmt.newTree(
+      infix(ident"entrypoints", "/", ident"unittest_registered"))
+    dispatch.add newCall(ident"entrypointsTakeUnittestTests")
   if ids.len > 0:
     var idList = nnkBracket.newTree()
     var targetList = nnkBracket.newTree()

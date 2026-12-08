@@ -54,6 +54,12 @@ the note's writer, reader and protocol ids). clispec
   `-d:entrypointsTest=<name>`, the build for one `testCase` (`testSelected`;
   the others and every `tests:` block expand to nothing, and `main:` refuses
   an unknown name through `expectEntryNote` and a mark).
+- `src/entrypoints/unittest_registered.nim`: imported by `main:` only when
+  the metacraft-labs Nim fork's `std/unittest` says (its `std/macrocache`
+  key `std.unittest.deferred-tests/1`) that the program registers tests in
+  a test-only build; it takes them (`unittestTakeTests`) before the
+  arguments are read and hands them to the tests entry
+  (`addRegisteredTests`), which runs each through `unittestRunTest`.
 - `src/entrypoints/fuzz.nim`: `fuzzTarget`, the AFL-shape reader and the
   libFuzzer exports; the helpers `compat/testutils/fuzzing.nim` shares.
 - `src/entrypoints/describe.nim` and `src/entrypoints/clispec.nim`: the
@@ -105,6 +111,14 @@ the note's writer, reader and protocol ids). clispec
   added before and after `import entrypoints` through nim-exec-protocols'
   registry (one note), unknown ids (64,
   also in a binary that answers none), and the compile-time refusals.
+- `tests/test_cs_m14_r12_registered_tests.nim` (fixtures in
+  `tests/fixtures/registered/`): the fork's registered tests listed and run
+  by the tests entry (order, batches, refusals, the person's form, a
+  `tests:` block's framework test run in place, one answerer when
+  `entrypoints` is imported after the last test, a `suite` after `main:`
+  refused), and with the stock `std/unittest` nothing changes. Which
+  `std/unittest` the running `nim` has is probed: run the suite with the
+  fork's `nim` first on `PATH` too.
 - `tests/test_cs_m14_r12_test_names.nim`: qualified names, short names and
   ids; repeated names; ambiguous and unknown selections (64 naming the
   candidates); package and module derivation.

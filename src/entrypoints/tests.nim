@@ -181,6 +181,31 @@
 ## turn its argument reading off (``disableParamFiltering()`` for Nim's own
 ## ``std/unittest``; the metacraft-labs Nim fork's takes ``frameworkArgs()``
 ## itself). ``compat/testutils/moduletests`` does this for unittest2.
+##
+## Tests a framework registers
+## ===========================
+##
+## A test framework may register its tests instead of running them where
+## they are declared, and leave running them to the library that owns the
+## program's arguments: the metacraft-labs Nim fork's ``std/unittest`` does
+## so in a test-only build (``-d:entrypoint=tests``). It says so at compile
+## time (the ``std/macrocache`` key ``std.unittest.deferred-tests/1``), and
+## only then does ``main:`` import ``entrypoints/unittest_registered``,
+## which takes the tests before anything reads the arguments
+## (``std/unittest`` then answers nothing by itself, and lists them: a
+## suite's body runs once in list mode) and adds them to the listing
+## (``addRegisteredTests``), after the other tests, in ``std/unittest``'s
+## order. They are listed, named and selected as ``testCase``s
+## are, and run one by one through the framework, which reports each one's
+## status (a skip included), duration and message; ``--list-test-cases``
+## leaves them out, and a ``-d:entrypointsTest=<name>`` binary holds none of
+## them. ``main:`` also marks the point where it takes them: a ``suite`` or
+## ``test`` after ``main:`` would never run, and stops the compile. A
+## framework test inside a ``tests:`` block runs after the tests were taken,
+## so it runs where it is declared, as part of its block. The block's code
+## declares ``unittestRunsWhereDeclared``, which tells ``std/unittest`` so:
+## it refuses a test in a loop outside a suite only where it would register
+## the test to run later, and accepts one in a ``tests:`` block.
 
 import std/[compilesettings, exitprocs, macros, monotimes, os, strutils, times]
 import ../entrypoints
@@ -199,15 +224,30 @@ const
     ## the compiler).
 
 type
+  RegisteredOutcome* = object
+    ## What a test framework reports of one of its registered tests that it
+    ## ran (``addRegisteredTests``).
+    status*: string
+      ## ``pass``, ``fail`` or ``skip``.
+    durationMs*: int64
+      ## The time the test took, as the framework measured it.
+    message*: string
+      ## A failure's message or a skip's reason, or "".
+
   TestEntry = object
     ## One test of the listing.
     name: string
       ## The short name.
     qualified: string
     run: proc () {.closure.}
-      ## The body of a ``testCase``; nil for a ``tests:`` block's test.
+      ## The body of a ``testCase``; nil for a ``tests:`` block's test and
+      ## for a framework's registered test.
     key: int
-      ## A ``tests:`` block test's compile-time key; -1 for a ``testCase``.
+      ## A ``tests:`` block test's compile-time key; -1 for a ``testCase``
+      ## and for a registered test.
+    registered: int
+      ## A framework's registered test: its index in the framework's list,
+      ## which ``registeredRun`` takes; -1 for every other test.
 
   TestOutcome* = object
     ## One test's line of the result document.
@@ -257,6 +297,10 @@ var
   runId: string
   slot = -1
   answerPath: string
+  registeredRun: proc (index: int): RegisteredOutcome {.closure.}
+    ## Runs a framework's registered test (``addRegisteredTests``).
+  registeredEnded: proc () {.closure.}
+    ## Tells that framework that the entry has run the last of them.
 
 const testsMode* =
   # How test blocks are placed in this build: 0 not at all (the build does
@@ -465,13 +509,30 @@ proc announceBlockTest*(key: int; name, qualified: string) =
   # The block's procedure is registered right after its tests are announced
   # (``testBlockCode``), so it will take the next place.
   blockOfKey[key] = testBlocks.len
-  listing.add(TestEntry(name: name, qualified: qualified, key: key))
+  listing.add(TestEntry(name: name, qualified: qualified, key: key,
+    registered: -1))
 
 proc addTestCase*(name, qualified: string; run: proc () {.closure.}) =
   ## Registers a test that passes when ``run`` returns and fails when it
   ## raises, with its short and qualified names. ``testCase`` and
   ## ``registerTestCase`` call it.
-  listing.add(TestEntry(name: name, qualified: qualified, run: run, key: -1))
+  listing.add(TestEntry(name: name, qualified: qualified, run: run, key: -1,
+    registered: -1))
+
+proc addRegisteredTests*(tests: openArray[tuple[name, qualified: string]];
+                         run: proc (index: int): RegisteredOutcome {.closure.};
+                         ended: proc () {.closure.}) =
+  ## Adds the tests a test framework registered and runs on request (the
+  ## metacraft-labs Nim fork's ``std/unittest`` in a test-only build; see
+  ## "Tests a framework registers" above), after the listing's other tests,
+  ## in the framework's order. ``run(i)`` runs the framework's test ``i``
+  ## (its place in ``tests``) and reports it; ``ended()`` is called after
+  ## the last one the entry runs.
+  for i, t in tests:
+    listing.add(TestEntry(name: t.name, qualified: t.qualified, key: -1,
+      registered: i))
+  registeredRun = run
+  registeredEnded = ended
 
 proc announceBlock*() =
   ## Called when a ``tests:`` block's module starts: its tests are not
@@ -761,7 +822,7 @@ proc runTests*(): int =
   if a.list:
     var indices: seq[int]
     for i, t in listing:
-      if not a.testCasesOnly or t.key < 0:
+      if not a.testCasesOnly or (t.key < 0 and t.registered < 0):
         indices.add(i)
     # Every name is checked before any is printed or written, so a tool
     # never reads a partial list as the whole.
@@ -800,6 +861,16 @@ proc runTests*(): int =
     order.add(i)
     currentTest = i
     currentStart = getMonoTime()
+    if t.registered >= 0:
+      # The framework runs it, reports it to a person as it reports its
+      # tests, and measures it.
+      let outcome = registeredRun(t.registered)
+      currentTest = -1
+      if outcome.status == "fail":
+        inc failed
+      if protocol:
+        recordOutcome(i, outcome.status, outcome.durationMs, outcome.message)
+      return
     try:
       t.run()
       currentTest = -1
@@ -844,6 +915,8 @@ proc runTests*(): int =
           wanted = true
       if wanted:
         runTestCase(i)
+  if not registeredEnded.isNil:
+    registeredEnded()
   if a.run.len > 0 and order.len == 0 and opaqueBlocks == 0:
     usage("no test is named " & a.run.join(", ") & "; the tests are: " &
       (block:
@@ -1146,10 +1219,18 @@ proc testBlockCode*(body: NimNode; where: NimNode;
       result = newStmtList(announce, prelude, guarded)
     else:
       # A procedure the entry runs when it runs tests, after it has read
-      # and checked its arguments and resolved the selection.
+      # and checked its arguments and resolved the selection. Its tests run
+      # where they are declared, so it tells the Nim fork's `std/unittest`
+      # so (`unittestRunsWhereDeclared`): that refuses a test in a loop, or
+      # in a `block` at module level, only where it would register the
+      # test to run later.
       let p = genSym(nskProc, "testsBlock")
+      let marker = newTree(nnkConstSection, newTree(nnkConstDef,
+        newTree(nnkPragmaExpr, ident"unittestRunsWhereDeclared",
+          newTree(nnkPragma, ident"used")),
+        newEmptyNode(), newLit(true)))
       result = newStmtList(announce,
-        newProc(name = p, body = newStmtList(prelude, guarded)),
+        newProc(name = p, body = newStmtList(marker, prelude, guarded)),
         newCall(bindSym"registerTestBlock", p))
 
 macro tests*(body: untyped): untyped =
