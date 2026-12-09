@@ -46,6 +46,9 @@
 ##   answers (see "Protocols" below), such as ``test/1``.
 ## * ``doc`` is the line the list shows; ``args`` describes the entry's
 ##   arguments for the list.
+## * ``combinable`` (optional, ``true`` when not given) says whether the
+##   entry can share an executable with other entry points; see "Combining
+##   entry points" below.
 ## * The body is the whole of the entry's work. ``entryArgs()`` is its
 ##   arguments. It is the body of a ``proc (): int``: set ``result`` (or
 ##   ``return`` or ``quit``) to give the process's exit code.
@@ -78,6 +81,24 @@
 ## ``nim.cfg``, or its build declaration), for example
 ## ``-d:entrypoint=main,tests`` for development builds and nothing for a
 ## release.
+##
+## Combining entry points
+## =======================
+##
+## Every entry point states whether it can be combined with other entry
+## points in one executable. This module declares each entry the binary
+## holds in nim-exec-protocols' registry (``addProgramEntry``) as the entry
+## is registered: an ``entryPoint`` when it expands, ``main`` at ``main:``.
+## Other libraries declare the entry points they put in a program there too
+## (clispec declares ``main`` for the program's own command line), so the
+## check names no library. Entries are combinable unless they say
+## otherwise (``combinable = false``); a libFuzzer harness
+## (``entrypoints/fuzz`` under ``-d:llvmFuzzer``) cannot be combined, since
+## it replaces the program's ``main``. Two combinable entries of one name
+## are one entry (clispec's ``main`` and this module's). An entry that
+## cannot be combined must be the binary's only entry point: a compile that
+## combines it with another stops, naming both entries, the libraries that
+## declared them and where.
 ##
 ## Run time
 ## ========
@@ -139,11 +160,11 @@
 ## never a run of the program with arguments it does not expect. Anywhere
 ## but first, ``--exec-protocol`` is an ordinary argument.
 
-import std/[compilesettings, exitprocs, macrocache, macros, os, strutils]
+import std/[compilesettings, exitprocs, macros, os, strutils]
 from exec_protocols/ids import isProtocolId, parseExecProtocolArgument,
   exitUsage, exitSoftware
-from exec_protocols/registry import addProgramProtocol, claimNoteOwner,
-  programProtocols, programNote
+from exec_protocols/registry import addProgramEntry, addProgramProtocol,
+  claimNoteOwner, programProtocols, programNote
 
 func parseEntryList(s: string): seq[string] =
   ## The names of ``-d:entrypoint=<name>[,<name>...]``, as written.
@@ -271,12 +292,34 @@ template registeredNames(): string =
     names.add(", " & entryRegistry[i].name)
   names
 
-proc registerEntry*(name, doc, args: string; protocol = ""): int
+const mainEntryBy* = "nim-entrypoints' main: (entrypoints)"
+  ## How ``main:`` names itself when it declares the entry ``main`` in
+  ## nim-exec-protocols' registry (see "Combining entry points" in the
+  ## README).
+
+func entryPointBy*(name: string): string =
+  ## How ``entryPoint`` names itself when it declares the entry ``name`` in
+  ## nim-exec-protocols' registry, unless the library passes its own ``by``
+  ## to ``registerEntry``. One text per entry, the same at every
+  ## declaration, as the registry asks.
+  "nim-entrypoints' entryPoint \"" & name & "\" (entrypoints)"
+
+proc registerEntry*(name, doc, args: string; protocol = "";
+                    combinable = true; where: NimNode = nil; by = ""): int
     {.compileTime.} =
   ## Records an entry in the registry and returns its index. ``entryPoint``
   ## calls this; call it directly to register an entry whose code the library
   ## emits itself (see ``setEntryProc``). ``protocol`` is the id of the
   ## protocol the entry answers, or "".
+  ##
+  ## When this binary holds the entry (``entryEnabled``), it is also
+  ## declared in nim-exec-protocols' registry (``addProgramEntry``) with
+  ## ``combinable``, which says whether the entry can share an executable
+  ## with other entry points; ``by`` names the library and statement that
+  ## define it, for messages (``entryPointBy(name)`` when empty), and
+  ## ``where`` is the node whose position the messages name. A combination
+  ## that includes an entry that cannot be combined stops the compile there,
+  ## whichever library declared the other entry.
   if registryClosed:
     error("entrypoints: entry '" & name & "' is registered after `main:`; " &
       "move the entryPoint above the `main:` block (an entry registered " &
@@ -301,6 +344,11 @@ proc registerEntry*(name, doc, args: string; protocol = ""): int
           error("entrypoints: the entries '" & e.name & "' and '" & name &
             "' both answer the protocol " & protocol & "; a binary holds " &
             "at most one of them")
+  if name in enabledEntries:
+    # Declared before `main:` adds ids or writes the note, as the registry
+    # asks, so a combination it refuses is reported as one.
+    addProgramEntry(name, (if by.len > 0: by else: entryPointBy(name)),
+      combinable, where)
   entryRegistry.add(EntryDef(name: name, doc: doc, args: args,
     protocol: protocol))
   entryRegistry.high
@@ -393,6 +441,9 @@ type EntryOptions* = object
   doc*, args*: string
   protocol*: string
     ## ``protocol = "<id>"``, or "".
+  combinable*: bool
+    ## ``combinable = false`` for an entry that cannot share an executable
+    ## with other entry points; true when not given.
   body*: NimNode
 
 const
@@ -407,10 +458,12 @@ const
 
 proc entryOptions*(rest: NimNode; macroName: string): EntryOptions
     {.compileTime.} =
-  ## Reads ``doc = ".."``, ``args = ".."``, ``protocol = ".."`` and the
-  ## trailing body from the ``varargs[untyped]`` of an ``entryPoint``-style
-  ## macro. ``select`` and ``out``, which earlier versions took, stop the
-  ## compile with a message that says what replaced them.
+  ## Reads ``doc = ".."``, ``args = ".."``, ``protocol = ".."``,
+  ## ``combinable = true|false`` and the trailing body from the
+  ## ``varargs[untyped]`` of an ``entryPoint``-style macro. ``select`` and
+  ## ``out``, which earlier versions took, stop the compile with a message
+  ## that says what replaced them.
+  result.combinable = true
   for i in 0 ..< rest.len:
     let r = rest[i]
     if r.kind in {nnkExprEqExpr, nnkAsgn}:
@@ -418,20 +471,26 @@ proc entryOptions*(rest: NimNode; macroName: string): EntryOptions
       elif r[0].eqIdent("args"): result.args = constString(r[1], "args")
       elif r[0].eqIdent("protocol"):
         result.protocol = constString(r[1], "protocol")
+      elif r[0].eqIdent("combinable"):
+        if r[1].eqIdent("true"): result.combinable = true
+        elif r[1].eqIdent("false"): result.combinable = false
+        else:
+          error("entrypoints: " & macroName & ": combinable is true or " &
+            "false, got " & r[1].repr, r[1])
       elif r[0].eqIdent("select"):
         error("entrypoints: " & macroName & ": " & selectRemovedMessage, r)
       elif r[0].repr == "out":
         # `out` is a keyword: the parser gives a type node, not an ident.
         error("entrypoints: " & macroName & ": " & outRemovedMessage, r)
       else:
-        error("entrypoints: " & macroName & " takes doc, args and " &
-          "protocol, not '" & r[0].repr & "'", r)
+        error("entrypoints: " & macroName & " takes doc, args, protocol " &
+          "and combinable, not '" & r[0].repr & "'", r)
     elif i == rest.len - 1 and r.kind == nnkStmtList:
       result.body = r
     else:
       error("entrypoints: " & macroName & " is written " & macroName &
         " \"<name>\"[, doc = \"..\"][, args = \"..\"]" &
-        "[, protocol = \"<id>\"]: <body>", r)
+        "[, protocol = \"<id>\"][, combinable = false]: <body>", r)
   if result.body.isNil:
     error("entrypoints: " & macroName & " needs a body (a `:` block)")
 
@@ -673,36 +732,14 @@ macro entryPoint*(name: static string; rest: varargs[untyped]): untyped =
   ## its body as the procedure the dispatcher calls. See the module
   ## documentation.
   let o = entryOptions(rest, "entryPoint")
-  let index = registerEntry(name, o.doc, o.args, o.protocol)
+  let index = registerEntry(name, o.doc, o.args, o.protocol, o.combinable,
+    o.body)
   if not entryEnabled(name):
     return newEmptyNode()
   let p = genSym(nskProc, "entry_" & name.replace('-', '_'))
   setEntryProc(index, p)
   result = newStmtList(newProc(name = p, params = [ident"int"], body = o.body,
     procType = nnkProcDef))
-
-const unittestDeferredTests = CacheTable"std.unittest.deferred-tests/1"
-  ## The record the metacraft-labs Nim fork's ``std/unittest`` keeps at
-  ## compile time in a test-only build (``-d:entrypoint=tests``): its
-  ## ``declared`` entry says that the program declares tests that
-  ## ``std/unittest`` registers and runs only on request, and an owner of
-  ## the program's arguments sets ``taken`` (``[owner, place]``) where it
-  ## takes them, after which a ``suite`` or ``test`` stops the compile.
-  ## Another ``std/unittest`` never sets it.
-
-template registeredTestsDeclared(): bool =
-  # A template, not a procedure: a compile-time procedure called with only
-  # constants is evaluated once, where the compiler meets the call.
-  unittestDeferredTests.hasKey("declared")
-
-proc takeRegisteredTestsHere(at: NimNode) {.compileTime.} =
-  ## Records that ``main:`` (at ``at``) takes the registered tests.
-  var place = "(unknown position)"
-  if not at.isNil and at.kind != nnkEmpty:
-    let info = at.lineInfoObj
-    place = info.filename & "(" & $info.line & ", " & $(info.column + 1) & ")"
-  unittestDeferredTests["taken"] = nnkBracket.newTree(
-    newLit("nim-entrypoints' main:"), newLit(place))
 
 macro main*(rest: varargs[untyped]): untyped =
   ## The program's ordinary entry. ``main:`` closes the registry, embeds the
@@ -728,6 +765,13 @@ macro main*(rest: varargs[untyped]): untyped =
     if n != "main" and registryIndex(n) < 0:
       error("entrypoints: -d:entrypoint names '" & n & "': no such entry; " &
         "the registered entries are: " & registeredNames())
+  let noteAt = if rest.len > 0: rest[^1] else: newEmptyNode()
+  if "main" in enabledEntries:
+    # `main` is registered here, so it is declared here: combinable, and
+    # before the note is written (nim-exec-protocols' registry). Another
+    # library's combinable `main` (clispec's own command line) is the same
+    # entry; an entry that cannot be combined stops the compile.
+    addProgramEntry("main", mainEntryBy, true, noteAt)
   let mainDef = EntryDef(name: "main", doc: o.doc)
 
   # The binary's entries, `main` first, then in registration order.
@@ -771,29 +815,7 @@ macro main*(rest: varargs[untyped]): untyped =
   # `programNote` returns nothing and that note stands; listing other ids,
   # the compile stops and says to import this module before that library's
   # statement (nim-exec-protocols' registry).
-  let noteAt = if rest.len > 0: rest[^1] else: newEmptyNode()
   var dispatch = newStmtList(programNote("nim-entrypoints", ids, noteAt))
-
-  # The tests a test framework registered in a test-only build, for the
-  # tests entry to run (see "Tests a framework registers" in
-  # `entrypoints/tests`). The framework says at compile time that the
-  # program has such tests, so a program without them compiles none of
-  # this. The entry takes them before anything reads the arguments.
-  # (The registry is read in a loop, not by `registryIndex("tests")`: a
-  # compile-time procedure called with a constant is folded before the
-  # registry is filled.)
-  var testsEntryHeld = false
-  for e in held:
-    if e.name == "tests":
-      testsEntryHeld = true
-  if testsEntryHeld:
-    # From here on a test that registers would never run: such a test
-    # stops the compile (the framework reads this mark).
-    takeRegisteredTestsHere(noteAt)
-  if testsEntryHeld and registeredTestsDeclared():
-    result.add nnkImportStmt.newTree(
-      infix(ident"entrypoints", "/", ident"unittest_registered"))
-    dispatch.add newCall(ident"entrypointsTakeUnittestTests")
   if ids.len > 0:
     var idList = nnkBracket.newTree()
     var targetList = nnkBracket.newTree()

@@ -32,9 +32,11 @@
 ##   over the fuzzer's buffer) and ``LLVMFuzzerInitialize``, which starts the
 ##   Nim runtime and runs ``init``. libFuzzer's own ``main`` calls them, so the
 ##   binary has no entry dispatcher. ``-d:llvmFuzzer`` without
-##   ``-d:entrypoint=`` for a fuzz entry is an error, and so is a list that
-##   names other entries beside it: a harness replaces the program's
-##   ``main``.
+##   ``-d:entrypoint=`` for a fuzz entry is an error. The harness replaces
+##   the program's ``main``, so its entry declares itself not combinable in
+##   nim-exec-protocols' registry, and a binary that holds another entry
+##   point beside it (``main`` or another entry, or one another library
+##   declares) stops the compile, naming both.
 ## * ``-d:honggfuzz`` with ``-d:llvmFuzzer`` selects honggfuzz's use of the same
 ##   exports.
 ##
@@ -143,6 +145,17 @@ proc llvmHarness*(init, test: NimNode): NimNode {.compileTime.} =
         `test`
       return 0
 
+func fuzzTargetBy*(name: string): string =
+  ## How ``fuzzTarget`` names itself when it declares its entry in
+  ## nim-exec-protocols' registry (an AFL-shape entry, combinable).
+  "nim-entrypoints' fuzzTarget \"" & name & "\" (entrypoints/fuzz)"
+
+func libFuzzerBy*(name: string): string =
+  ## How ``fuzzTarget`` names itself when it declares its libFuzzer harness
+  ## (``-d:llvmFuzzer``), which cannot be combined.
+  "nim-entrypoints' fuzzTarget \"" & name & "\" under -d:llvmFuzzer " &
+    "(entrypoints/fuzz)"
+
 macro fuzzTarget*(name: static string; rest: varargs[untyped]): untyped =
   ## Declares the fuzz target ``name`` (the entry ``fuzz-<name>``); see the
   ## module documentation.
@@ -152,15 +165,15 @@ macro fuzzTarget*(name: static string; rest: varargs[untyped]): untyped =
   let entryName = "fuzz-" & name
   let (init, test) = splitFuzzBody(o.body)
   when defined(llvmFuzzer):
+    # The harness replaces the program's `main` and its dispatcher, so the
+    # entry cannot be combined with any other: nim-exec-protocols' registry
+    # stops a compile that puts another entry point beside it (this
+    # module's `main` or other entries, or another library's), naming both.
     discard registerEntry(entryName,
       if o.doc.len > 0: o.doc else: "fuzz target " & name & " (libFuzzer)",
-      o.args)
+      o.args, combinable = false, where = o.body,
+      by = libFuzzerBy(name))
     if entryEnabled(entryName):
-      if multiEntry:
-        error("entrypoints: -d:llvmFuzzer builds a libFuzzer harness, " &
-          "which replaces the program's main and its dispatcher, so " &
-          entryName & " must be the binary's only entry: " &
-          "-d:entrypoint=" & entryName)
       result = llvmHarness(init, test)
     else:
       var targetNamed = false
@@ -178,7 +191,8 @@ macro fuzzTarget*(name: static string; rest: varargs[untyped]): untyped =
   else:
     let doc = if o.doc.len > 0: o.doc else: "fuzz target " & name
     let args = if o.args.len > 0: o.args else: "[<input file>]"
-    let index = registerEntry(entryName, doc, args)
+    let index = registerEntry(entryName, doc, args, where = o.body,
+      by = fuzzTargetBy(name))
     if not entryEnabled(entryName):
       return newEmptyNode()
     let p = genSym(nskProc, "fuzz_" & name.replace('-', '_'))

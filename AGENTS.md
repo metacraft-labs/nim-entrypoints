@@ -38,7 +38,10 @@ the note's writer, reader and protocol ids). clispec
   `setEntryProc`, `addMainProtocol`), `entryPoint`, `main:` (closes the
   registry, writes the program's one Executable Protocol Note through
   nim-exec-protocols' registry, which this module claims when imported,
-  emits the dispatcher and the `--entrypoint=list` text), the
+  emits the dispatcher and the `--entrypoint=list` text), the declaration
+  of every entry the binary holds, with whether it can be combined
+  (`combinable`), in nim-exec-protocols' registry (`addProgramEntry`:
+  `registerEntry` for an entry, `main:` for `main`), the
   run-time selection (`entryCall`, `entryArgs`, `entryProtocol`,
   `selectedEntry`, `entryPrelude`: the protocol argument, then the
   selector) and `writeAnswer`.
@@ -54,14 +57,9 @@ the note's writer, reader and protocol ids). clispec
   `-d:entrypointsTest=<name>`, the build for one `testCase` (`testSelected`;
   the others and every `tests:` block expand to nothing, and `main:` refuses
   an unknown name through `expectEntryNote` and a mark).
-- `src/entrypoints/unittest_registered.nim`: imported by `main:` only when
-  the metacraft-labs Nim fork's `std/unittest` says (its `std/macrocache`
-  key `std.unittest.deferred-tests/1`) that the program registers tests in
-  a test-only build; it takes them (`unittestTakeTests`) before the
-  arguments are read and hands them to the tests entry
-  (`addRegisteredTests`), which runs each through `unittestRunTest`.
 - `src/entrypoints/fuzz.nim`: `fuzzTarget`, the AFL-shape reader and the
-  libFuzzer exports; the helpers `compat/testutils/fuzzing.nim` shares.
+  libFuzzer exports (the harness's entry is declared not combinable); the
+  helpers `compat/testutils/fuzzing.nim` shares.
 - `src/entrypoints/describe.nim` and `src/entrypoints/clispec.nim`: the
   clispec-based modules (`describeProgram`, whose entries answer
   `complete-request/1`, `completion-script/1`, `help-json/1` and
@@ -111,14 +109,6 @@ the note's writer, reader and protocol ids). clispec
   added before and after `import entrypoints` through nim-exec-protocols'
   registry (one note), unknown ids (64,
   also in a binary that answers none), and the compile-time refusals.
-- `tests/test_cs_m14_r12_registered_tests.nim` (fixtures in
-  `tests/fixtures/registered/`): the fork's registered tests listed and run
-  by the tests entry (order, batches, refusals, the person's form, a
-  `tests:` block's framework test run in place, one answerer when
-  `entrypoints` is imported after the last test, a `suite` after `main:`
-  refused), and with the stock `std/unittest` nothing changes. Which
-  `std/unittest` the running `nim` has is probed: run the suite with the
-  fork's `nim` first on `PATH` too.
 - `tests/test_cs_m14_r12_test_names.nim`: qualified names, short names and
   ids; repeated names; ambiguous and unknown selections (64 naming the
   candidates); package and module derivation.
@@ -127,6 +117,13 @@ the note's writer, reader and protocol ids). clispec
   id and slot, the exit code the document gives, the refusals (64, 70), the
   `-d:testutils_test_build` refusal, unittest2 through `compat`, and what a
   caller concludes (`testVerdict`): no document or `fail` is never a pass.
+- `tests/test_combining.nim` (fixtures in
+  `tests/fixtures/combining/`): the entries each build declares in
+  nim-exec-protocols' registry and whether they can be combined; the
+  libFuzzer harness, an entry declared `combinable = false`, and a
+  stand-in library's non-combinable `tests` entry (`sole_tests.nim`) stop
+  a compile that combines them with another entry, in either order, naming
+  both; with clispec's own command line the program has one `main`.
 - `tests/test_suite_lists_agree.nim` keeps the three lists of test modules
   equal: the Justfile's `tests`, the nimble `test` task and `repro.nim`'s
   `entrypointsTests`. A new test module goes into all three lists.

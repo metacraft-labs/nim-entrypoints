@@ -94,9 +94,10 @@ main:
 - The name matches `[a-z][a-z0-9-]*`. `main` belongs to the `main:` block and
   `list` to the list.
 - An entry is in a binary exactly when the build names it in
-  `-d:entrypoint=` (below). An entry that needs a binary of its own, as a
-  libFuzzer harness does, says so itself and stops the compile when the list
-  names anything else.
+  `-d:entrypoint=` (below).
+- `combinable = false` says the entry cannot share a binary with any other
+  entry point; entries are combinable when it is not given
+  ([Combining entry points](#combining-entry-points)).
 - `protocol = "<id>"` says the entry answers a machine protocol
   ([Protocols](#protocols-and-the-executable-protocol-note)).
 - The body is the body of a `proc (): int`: `result`, `return` or `quit` give
@@ -143,6 +144,56 @@ bare. `--entrypoint=tests` given to a binary that holds `main` alone is one of
 `main`'s arguments.
 
 `selectedEntry()` returns the entry the process runs.
+
+## Combining entry points
+
+Every entry point says whether it can be combined with other entry points in
+one binary. nim-entrypoints declares each entry the binary holds in
+nim-exec-protocols' registry (`addProgramEntry`) as it registers it: an
+`entryPoint` when it expands, `main` at `main:`. Other libraries declare the
+entry points they put in a program in the same registry, so the rule holds
+across libraries and names none of them:
+
+- Entries are combinable unless they say otherwise (`combinable = false`). A
+  libFuzzer harness (`fuzzTarget` under `-d:llvmFuzzer`) cannot be combined:
+  it replaces the program's `main`.
+- Two combinable entries of one name are one entry. clispec declares `main`
+  for a program's own command line (`cliOwnCommandLine`), and so does
+  `main:`; the program has one `main`.
+- An entry that cannot be combined must be the binary's only entry point. A
+  compile that combines it with another stops where the second of the two is
+  declared, in either order, and the message names both entries, the
+  libraries and statements that declared them, their places, and the entry
+  that needs a binary of its own:
+
+```
+prog.nim(22, 3) Error: exec_protocols: nim-entrypoints' main: (entrypoints)
+declares the entry point 'main' at prog.nim(22, 3), but nim-entrypoints'
+fuzzTarget "len" under -d:llvmFuzzer (entrypoints/fuzz) already declared the
+entry point 'fuzz-len' at prog.nim(15, 3): 'fuzz-len' (nim-entrypoints'
+fuzzTarget "len" under -d:llvmFuzzer (entrypoints/fuzz)) cannot be combined
+with any other entry point in one executable; give it an executable of its
+own, one that does not also have the entry point 'main' declared by
+nim-entrypoints' main: (entrypoints)
+```
+
+(The places are those of the entries' bodies; the compiler writes full
+paths.)
+
+A library whose entry point cannot share a binary declares it the same way,
+before it adds protocol ids or writes the note:
+
+```nim
+import exec_protocols/registry
+
+macro soleEntry*(at: untyped): untyped =
+  addProgramEntry("tests", "mylib's soleEntry (mylib)", combinable = false,
+    where = at)
+  # ... then addProgramProtocol, and programNote when no owner claimed it
+```
+
+A program built with nim-entrypoints' entries (`tests` included) and such a
+library stops the compile, whichever is imported first.
 
 ## Protocols and the Executable Protocol Note
 
@@ -450,40 +501,6 @@ checks itself.
   `compat/testutils/moduletests` (below), which hands it the entry's
   arguments.
 
-### Tests a framework registers
-
-The metacraft-labs Nim fork's `std/unittest`, in a test-only build
-(`-d:entrypoint=tests`), does not run its `suite` and `test` where they are
-declared: it registers them, the module's other code runs once when the
-program starts, and whichever library owns the program's arguments runs the
-tests on request. A suite's body runs once to list its tests and once more
-for each of its tests that runs, with only that test's body running then
-(see the fork's `std/unittest` documentation, "Deferred tests"). In a
-program that imports nim-entrypoints that is the tests entry:
-
-- `main:` takes the registered tests before anything reads the arguments,
-  so `std/unittest` does not answer by itself (taking them lists them). The
-  entry lists them after its own tests, in `std/unittest`'s order, with
-  the same three names as every other test, and runs each selected one on
-  its own, in the order
-  given; a run of every test runs them with the `testCase`s. `--run`
-  matches them by name, as it matches a `testCase`; `--list-test-cases`
-  leaves them out, and a `-d:entrypointsTest=<name>` binary does not hold
-  them.
-- A `std/unittest` test inside a `tests:` block is not registered: the block
-  runs after the tests were taken, so the test runs where it is declared, as
-  part of the block, under the block's rules above. A loop of tests there
-  runs each test as the loop declares it; `std/unittest` refuses such a loop
-  only outside a suite where it would register the tests, and a `tests:`
-  block tells it that its tests run where they are declared.
-- Import `entrypoints` before or after `std/unittest`: either way the
-  program has one answerer and one note. A `suite` or `test` that comes
-  after `main:` would never run, so it stops the compile.
-- `std/unittest` says at compile time that the program has such tests, and
-  only then does `main:` compile the code that takes them
-  (`entrypoints/unittest_registered`): with any other `std/unittest`, or in
-  another build, nothing changes.
-
 ## Fuzz targets
 
 ```nim
@@ -509,7 +526,10 @@ process, so a fuzzer sees a crash. Build with
 `-d:llvmFuzzer --noMain -d:entrypoint=fuzz-parser` for a libFuzzer harness:
 the binary exports `LLVMFuzzerInitialize` and `LLVMFuzzerTestOneInput`, and has
 no dispatcher, since libFuzzer supplies the `main`. (`-d:honggfuzz` selects
-honggfuzz's use of the same exports.)
+honggfuzz's use of the same exports.) The harness cannot be combined with
+another entry point, so a build that holds it beside `main:` or another
+entry stops the compile, naming both
+([Combining entry points](#combining-entry-points)).
 
 ## Describing a program with clispec
 

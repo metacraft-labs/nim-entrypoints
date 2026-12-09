@@ -21,12 +21,6 @@
 ##     the shell the recipe refuses to run without it rather than check with
 ##     2.2 alone. The modules that import clispec need it on the path:
 ##     `ENTRYPOINTS_CLISPEC_PATH` (the dev shell sets it).
-##     `src/entrypoints/unittest_registered.nim` is not in the list: it
-##     compiles only against the metacraft-labs Nim fork's `std/unittest` in
-##     a test-only build (`-d:entrypoint=tests`), whose interface neither the
-##     dev shell's `nim` nor every fork in `ENTRYPOINTS_EXTRA_NIM` has.
-##     `tests/test_cs_m14_r12_registered_tests.nim` compiles it there when
-##     the suite runs with such a fork first on `PATH`.
 ##   * `format` runs `nimpretty` when it is available.
 ##
 ## The library needs the compiler, the standard library and one package,
@@ -57,7 +51,7 @@ src-paths := "--path:src --path:" + exec-protocols
 require-deps := 'if [[ ! -f "' + exec-protocols + '/exec_protocols.nim" ]]; then echo "nim-exec-protocols is not at ' + exec-protocols + '; set ENTRYPOINTS_EXEC_PROTOCOLS_PATH to its src directory, or run inside the dev shell (nix develop), which sets it" >&2; exit 1; fi'
 nim-flags := "--skipParentCfg --skipUserCfg --hints:off"
 nimcache := ".nimcache"
-tests := "test_cs_m13_entry_selection test_cs_m13_testutils_compatible test_cs_m14_tests_entry_exact_run test_cs_m14_tests_entry_one_test_build test_cs_m14_r12_entry_choice test_cs_m14_r12_protocol_dispatch test_cs_m14_r12_registered_tests test_cs_m14_r12_test_names test_cs_m14_r12_test_protocol test_suite_lists_agree"
+tests := "test_cs_m13_entry_selection test_cs_m13_testutils_compatible test_cs_m14_tests_entry_exact_run test_cs_m14_tests_entry_one_test_build test_cs_m14_r12_entry_choice test_cs_m14_r12_protocol_dispatch test_cs_m14_r12_test_names test_cs_m14_r12_test_protocol test_combining test_suite_lists_agree"
 
 # Compile every test module without running it.
 build:

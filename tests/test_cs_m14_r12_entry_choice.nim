@@ -33,7 +33,8 @@
 ##   entry, an `entryPoint` that passes `select =` (the message says the
 ##   knob was removed and `-d:entrypoint` alone chooses) or `out =`, and a
 ##   fuzz target built as a libFuzzer harness (`-d:llvmFuzzer`) beside
-##   another entry, or with no fuzz target named. Controls: each fixed list
+##   another entry (nim-exec-protocols' registry: the harness cannot be
+##   combined), or with no fuzz target named. Controls: each fixed list
 ##   builds, the same program without `select` builds, and the harness alone
 ##   builds.
 ## * `-d:entrypointsManifest=<path>`, which an earlier version read, writes
@@ -251,10 +252,14 @@ main:
     check run(binaryOf("ch_knob_none"), "--entrypoint=old").output == "OLD\n"
 
   test "negative: a libFuzzer harness must be its binary's only entry":
+    # nim-exec-protocols' registry refuses it: the harness's entry cannot
+    # be combined (test_combining checks the message in full).
     let m = refused("ch_llvm_multi", "-d:llvmFuzzer", "--noMain",
       "--app:staticlib", "-d:entrypoint=main,fuzz-len")
-    check "must be the binary's only entry" in m
-    check "-d:entrypoint=fuzz-len" in m
+    check "'fuzz-len' (nim-entrypoints' fuzzTarget \"len\" under " &
+      "-d:llvmFuzzer (entrypoints/fuzz)) cannot be combined with any " &
+      "other entry point in one executable" in m
+    check "the entry point 'main'" in m
     let alone = refused("ch_llvm_main", "-d:llvmFuzzer", "--noMain",
       "--app:staticlib")
     check "pick the target with -d:entrypoint=fuzz-len" in alone

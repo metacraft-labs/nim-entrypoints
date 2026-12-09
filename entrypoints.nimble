@@ -29,7 +29,6 @@ task test, "Run the test suite":
             "test_cs_m14_tests_entry_one_test_build",
             "test_cs_m14_r12_entry_choice",
             "test_cs_m14_r12_protocol_dispatch",
-            "test_cs_m14_r12_registered_tests",
             "test_cs_m14_r12_test_names", "test_cs_m14_r12_test_protocol",
-            "test_suite_lists_agree"]:
+            "test_combining", "test_suite_lists_agree"]:
     exec "nim c -r --hints:off tests/" & t & ".nim"
