@@ -272,3 +272,74 @@ proc qualifiedIn*(fixture, name: string): string =
   ## The qualified name of a test outside a suite in the fixture
   ## `tests/fixtures/<fixture>.nim` (`fixture` without `.nim`).
   entrypointsPrefix & "tests/fixtures/" & fixture & "::" & name
+
+# ---------------------------------------------------------------------------
+# A compiler whose `std/unittest` has a test-only mode.
+#
+# Some compilers' `std/unittest` (the metacraft-labs Nim fork's) has a mode
+# of its own for a `-d:entrypoint=tests` build: its first `suite` or `test`
+# declares the program's `tests` entry point, not combinable with any other,
+# in nim-exec-protocols' registry. nim-entrypoints' tests entry declares
+# `tests` too, so a test-only build that puts such a `suite` or `test` in a
+# `tests:` block stops the compile, naming both. With a stock `std/unittest`
+# the same program builds, and nim-entrypoints hands the block's tests the
+# entry's filters. The tests that build such programs ask which compiler
+# runs them, and expect the stop under the first.
+# ---------------------------------------------------------------------------
+
+const
+  unittestTestsBy* = "std/unittest's suite and test"
+    ## How the test-only `std/unittest` names itself in the registry's
+    ## messages (the start of its `by`).
+  entrypointsTestsBy* = "nim-entrypoints' entryPoint \"tests\" (entrypoints)"
+    ## How nim-entrypoints' tests entry names itself in the same messages.
+
+var unittestModeProbe = -1
+  ## The probe's answer: -1 not asked yet, 0 no test-only mode, 1 one.
+
+proc unittestHasTestOnlyMode*(): bool =
+  ## Whether the compiler running this test has a `std/unittest` with the
+  ## test-only mode. It exports the constant `unittestTestOnly` in a
+  ## `-d:entrypoint=tests` build only, so the probe compiles
+  ## `import std/unittest; static: doAssert declared(unittestTestOnly)` with
+  ## that define, once per process. A compile that fails for any other
+  ## reason than the assertion stops the test run: the probe must not read
+  ## a broken compiler as a stock one.
+  if unittestModeProbe < 0:
+    let dir = scratchRoot / "unittest_mode_probe_src"
+    createDir(dir)
+    let source = dir / "probe.nim"
+    writeFile(source, "import std/unittest\n" &
+      "static: doAssert declared(unittestTestOnly)\n")
+    let r = compileProgram(source, "unittest_mode_probe",
+      ["-d:entrypoint=tests"])
+    if r.code == 0:
+      unittestModeProbe = 1
+    else:
+      # Only the probe's own assertion means "no mode": the compiler reports
+      # it as an `AssertionDefect` that quotes the asserted expression.
+      let said = r.output & r.errors
+      doAssert "`declared(unittestTestOnly)`" in said and
+        "[AssertionDefect]" in said,
+        "the probe for std/unittest's test-only mode failed to compile " &
+        "for another reason:\n" & said
+      unittestModeProbe = 0
+    echo "  (the compiler's std/unittest ",
+      (if unittestModeProbe == 1: "has a" else: "has no"),
+      " test-only mode: a test-only build of std/unittest tests in a " &
+      "tests: block is expected to ",
+      (if unittestModeProbe == 1: "stop the compile)" else: "build)")
+  unittestModeProbe == 1
+
+template checkCombinedTestsStop*(r: RunResult; name: string) =
+  ## `r` is the compile, into `name`, of a test-only build that holds
+  ## `std/unittest` tests in a `tests:` block under a compiler whose
+  ## `std/unittest` has the test-only mode: it stopped, the message names
+  ## both declarers of `tests` and says that `std/unittest`'s entry is the
+  ## one that cannot be combined, and no binary was left.
+  check r.code != 0
+  check entrypointsTestsBy in r.output & r.errors
+  check ("'tests' (" & unittestTestsBy) in r.output & r.errors
+  check "cannot be combined with any other entry point" in
+    r.output & r.errors
+  check not fileExists(binaryOf(name))

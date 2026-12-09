@@ -497,7 +497,17 @@ checks itself.
   The metacraft-labs Nim fork's `std/unittest` needs nothing: in a program
   with nim-entrypoints it reads no argument and takes `frameworkArgs()` as
   its filters itself (calling `disableParamFiltering()` there only drops
-  those filters). unittest2 needs nothing when it is used through
+  those filters). That holds in every build but a test-only one
+  (`-d:entrypoint=tests` and no other entry), `-d:entrypoint=main,tests`
+  included. In a test-only build the fork's `std/unittest` makes a test
+  program of its own: its first `suite` or `test` declares a `tests` entry
+  point that cannot be combined, so one in a `tests:` block stops the
+  compile, naming both entries
+  ([Combining entry points](#combining-entry-points)). Build such a program
+  with `main` too, or keep those tests in a program of their own. A binary
+  built for one `testCase` (`-d:entrypointsTest=<name>`) drops its `tests:`
+  blocks, and with them those tests, so it builds.
+  unittest2 needs nothing when it is used through
   `compat/testutils/moduletests` (below), which hands it the entry's
   arguments.
 

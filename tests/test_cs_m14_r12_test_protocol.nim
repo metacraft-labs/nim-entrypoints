@@ -48,6 +48,14 @@
 ##   failure's checkpoint reach the document, the exit code agrees with it,
 ##   and `--run-exact` selects one.
 ##
+## Under a compiler whose `std/unittest` has a test-only mode (the
+## metacraft-labs Nim fork's), the test-only build of `suite.nim` holds two
+## declarers of the `tests` entry point, nim-entrypoints and that
+## `std/unittest` (its `tests:` block's tests), and the compile stops. Each
+## case on that build then checks the stop, naming both, and no binary
+## left; the build that also holds `main` is classic there and is checked
+## as above (`harness`, `unittestHasTestOnlyMode`).
+##
 ## Nothing is mocked: the compiler, std/unittest, unittest2 and nim-testutils
 ## are the real ones.
 
@@ -98,6 +106,30 @@ proc buildTestutils(name: string; flags: varargs[string]): string =
 proc testOnly(): string =
   build("tp_tests", fixtures / "suite.nim", "-d:entrypoint=tests")
 
+var testOnlyStopped: RunResult
+var testOnlyTried = false
+
+proc testOnlyStop(): RunResult =
+  ## The test-only build of the suite fixture, under a compiler whose
+  ## `std/unittest` has the test-only mode, where it stops (compiled once).
+  if not testOnlyTried:
+    testOnlyStopped = compileProgram(fixtures / "suite.nim", "tp_tests",
+      ["-d:entrypoint=tests"], [repoDir / "src"])
+    testOnlyTried = true
+  checkpoint(testOnlyStopped.output & testOnlyStopped.errors)
+  testOnlyStopped
+
+template testOnlyCase(name: string; body: untyped) =
+  ## A case on the test-only build of the suite fixture. Its `tests:` block
+  ## holds `std/unittest` tests, so under a compiler whose `std/unittest`
+  ## has the test-only mode that build stops the compile (`harness`), and
+  ## the case checks the stop in place of `body`.
+  test name:
+    if unittestHasTestOnlyMode():
+      checkCombinedTestsStop(testOnlyStop(), "tp_tests")
+    else:
+      body
+
 proc withMain(): string =
   build("tp_main_tests", fixtures / "suite.nim", "-d:entrypoint=main,tests")
 
@@ -132,7 +164,7 @@ proc resultOf(doc: JsonNode; name: string): JsonNode =
 
 suite "test_cs_m14_r12_test_protocol":
 
-  test "--list writes test-list/1 with each test's three names":
+  testOnlyCase "--list writes test-list/1 with each test's three names":
     let exe = testOnly()
     let path = answerFile("list_all")
     var r = protocol(exe, path, "--list")
@@ -163,7 +195,7 @@ suite "test_cs_m14_r12_test_protocol":
     check r.code == 0
     check not fileExists(ignored)
 
-  test "a run writes each test's status, duration and failure":
+  testOnlyCase "a run writes each test's status, duration and failure":
     let exe = testOnly()
     var path = answerFile("run_passes")
     var r = protocol(exe, path, "--run-exact=passes")
@@ -205,7 +237,7 @@ suite "test_cs_m14_r12_test_protocol":
     check answerOf(path)["tests"][0]["status"].getStr == "fail"
     check testVerdict(r.code, readAnswer(path), q("bad")) == vFailed
 
-  test "several --run-exact are a batch: each test once, in the order given":
+  testOnlyCase "several --run-exact are a batch: each test once, in the order given":
     let exe = testOnly()
     let path = answerFile("run_batch")
     let r = protocol(exe, path, "--run-exact=gen2", "--run-exact=a*b",
@@ -238,7 +270,7 @@ suite "test_cs_m14_r12_test_protocol":
     check answerOf(alone).shorts == @["passes", "gen1"]
     check "ANSWERMARKER blk" notin a.output
 
-  test "with no --run-exact every test runs, and the exit code is the document's":
+  testOnlyCase "with no --run-exact every test runs, and the exit code is the document's":
     let exe = testOnly()
     let path = answerFile("run_all")
     let r = protocol(exe, path, "--run-id=all")
@@ -257,7 +289,7 @@ suite "test_cs_m14_r12_test_protocol":
     for t in answerOf(good)["tests"]:
       check t["status"].getStr == "pass"
 
-  test "the run id and slot reach the test, the argument winning":
+  testOnlyCase "the run id and slot reach the test, the argument winning":
     let exe = testOnly()
     var path = answerFile("ids_args")
     var r = protocol(exe, path, "--run-exact=ids", "--run-id=R1",
@@ -305,7 +337,7 @@ suite "test_cs_m14_r12_test_protocol":
     check r.code == 0
     check "[OK] passes" in r.output
 
-  test "negative: arguments test/1 does not define exit 64 and run nothing":
+  testOnlyCase "negative: arguments test/1 does not define exit 64 and run nothing":
     let exe = testOnly()
     let late = answerFile("late")
     for args in [@["--run-exact=passes"],
@@ -336,7 +368,7 @@ suite "test_cs_m14_r12_test_protocol":
     check protocol(exe, placed, "--run-exact=passes").code == 0
     check fileExists(placed)
 
-  test "negative: an unwritable answer path exits 70 and names it":
+  testOnlyCase "negative: an unwritable answer path exits 70 and names it":
     let exe = testOnly()
     let path = scratchRoot / "no-such-dir" / "answer.json"
     for args in [@["--list"], @["--run-exact=passes"]]:

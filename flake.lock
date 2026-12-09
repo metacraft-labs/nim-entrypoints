@@ -2622,11 +2622,11 @@
     "nim-cli-spec": {
       "flake": false,
       "locked": {
-        "lastModified": 1796574325,
-        "narHash": "sha256-kpj9IQP69Zg4SQm99ln4u5zES69h+XVEElKYQaS9qWc=",
+        "lastModified": 1796835404,
+        "narHash": "sha256-pjYi57NXsEWVlgLzgJjHFn7Zmhki6QNqwtWxCQwRAHc=",
         "owner": "metacraft-labs",
         "repo": "nim-cli-spec",
-        "rev": "55c92446d27e40b5de3d3b2b2fc79e8aa3e0fc90",
+        "rev": "26eee7d1c8fe17737dc0a2f271aadc0f540a3064",
         "type": "github"
       },
       "original": {
@@ -2656,11 +2656,11 @@
     "nim-exec-protocols": {
       "flake": false,
       "locked": {
-        "lastModified": 1796829300,
-        "narHash": "sha256-ocI+Sajo31JooQtcCrE7+2U59T60ReldxB9xPmkIi28=",
+        "lastModified": 1796839004,
+        "narHash": "sha256-VRvLx7TrnYDciMtYo8GQfzy8Y7ltVSzhO5lN2JlKSYo=",
         "owner": "metacraft-labs",
         "repo": "nim-exec-protocols",
-        "rev": "9afe5e66720930ce546f9bb5b98527a328c3184e",
+        "rev": "48f0ebdb90c9a723fc33df15d1198bfad37045f1",
         "type": "github"
       },
       "original": {

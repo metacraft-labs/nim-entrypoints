@@ -35,8 +35,8 @@
 ##   the library alone builds, with one note listing `test/1` and one entry.
 ## * nim-entrypoints with a clispec description of the program's own command
 ##   line (`cliOwnCommandLine`): one entry, `main`, and the program builds.
-##   When the clispec on the path declares `main` itself, the declaration
-##   kept is clispec's, the first.
+##   clispec declares `main` itself, ahead of `main:`, so the declaration
+##   kept is clispec's.
 ##
 ## The stand-in library: nim-entrypoints' suite cannot depend on a test
 ## framework that declares a non-combinable entry (the one such framework is
@@ -285,15 +285,9 @@ static:
     let e = builds(src, "cb_clispec", [], [repoDir / "src", clispecPath()])
     require e.len == 1
     check e[0].startsWith("ENTRY main combinable=true by=")
-    # The clispec on the path may predate its own declaration; when it
-    # declares `main`, its declaration comes first and is the one kept.
-    let declaresMain = "addProgramEntry" in
-      readFile(clispecPath() / "clispec" / "program_note.nim")
-    checkpoint("clispec declares main: " & $declaresMain)
-    if declaresMain:
-      check e[0] == entryLine("main", true, clispecBy)
-    else:
-      check e[0] == entryLine("main", true, mainBy)
+    # clispec declares `main` at `cliOwnCommandLine`, ahead of `main:`, so
+    # its declaration is the one kept and `main:`'s is a repeat.
+    check e[0] == entryLine("main", true, clispecBy)
     let exe = binaryOf("cb_clispec")
     check run(exe, "--jobs", "7").output == "MAIN 7\n"
     check noteIds(exe) == @["complete-request/1"]

@@ -32,6 +32,13 @@
 ##   package (the program's name). A person is shown a short name, or the
 ##   qualified name when another test has the same short name.
 ##
+## * Under a compiler whose `std/unittest` has a test-only mode (the
+##   metacraft-labs Nim fork's), the programs whose `tests:` blocks hold
+##   `std/unittest` tests declare the `tests` entry point twice, and each
+##   test-only compile of them stops, naming both (`harness`,
+##   `unittestHasTestOnlyMode`); the cases above that build them check that
+##   instead.
+##
 ## Nothing is mocked: the compiler is the one running this test.
 
 import std/[json, os, strutils, unittest]
@@ -154,17 +161,20 @@ tests:
 main:
   discard
 """)
-    let exe = mustCompile(src, "nm_mixed")
-    let both = qualifiedOf("mixed", "s::t")
-    check listing(exe) == @[("s::t", both, "#1"), ("t", both, "#2")]
-    let r = refusedSelection(exe, both)
-    check ("\n  " & both & " #1") in r.errors
-    check ("\n  " & both & " #2") in r.errors
-    # the block test's short name is unique; the testCase's short name holds
-    # `::`, so it is read as a (partial) qualified name and names nothing
-    ranOne(exe, "t", "NAMEMARKER block")
-    check "no test is named so" in refusedSelection(exe, "s::t").errors
-    ranOne(exe, "#1", "NAMEMARKER case")
+    if unittestHasTestOnlyMode():
+      checkCombinedTestsStop(compile(src, "nm_mixed"), "nm_mixed")
+    else:
+      let exe = mustCompile(src, "nm_mixed")
+      let both = qualifiedOf("mixed", "s::t")
+      check listing(exe) == @[("s::t", both, "#1"), ("t", both, "#2")]
+      let r = refusedSelection(exe, both)
+      check ("\n  " & both & " #1") in r.errors
+      check ("\n  " & both & " #2") in r.errors
+      # the block test's short name is unique; the testCase's short name holds
+      # `::`, so it is read as a (partial) qualified name and names nothing
+      ranOne(exe, "t", "NAMEMARKER block")
+      check "no test is named so" in refusedSelection(exe, "s::t").errors
+      ranOne(exe, "#1", "NAMEMARKER case")
 
   test "the same name in two modules differs by its module":
     discard program("lib_a", header & """
@@ -220,12 +230,17 @@ tests:
 main:
   discard
 """)
-    let off = mustCompile(src, "nm_when_off")
-    check listing(off) == @[("v", qualifiedOf("when_branch", "v"), "#1")]
-    let on = mustCompile(src, "nm_when_on",
-      @["-d:entrypoint=tests", "-d:fixtureOn"])
-    check listing(on) == @[("w", qualifiedOf("when_branch", "w"), "#1")]
-    ranOne(on, "w", "NAMEMARKER w")
+    if unittestHasTestOnlyMode():
+      checkCombinedTestsStop(compile(src, "nm_when_off"), "nm_when_off")
+      checkCombinedTestsStop(compile(src, "nm_when_on",
+        @["-d:entrypoint=tests", "-d:fixtureOn"]), "nm_when_on")
+    else:
+      let off = mustCompile(src, "nm_when_off")
+      check listing(off) == @[("v", qualifiedOf("when_branch", "v"), "#1")]
+      let on = mustCompile(src, "nm_when_on",
+        @["-d:entrypoint=tests", "-d:fixtureOn"])
+      check listing(on) == @[("w", qualifiedOf("when_branch", "w"), "#1")]
+      ranOne(on, "w", "NAMEMARKER w")
 
   test "tests registered at run time with one name are selected by id":
     let src = program("generated", header & """
