@@ -340,3 +340,101 @@ main:
     let c = compileProgram(other, "ch_other", [], [])
     require c.code == 0
     check noteDocuments(binaryOf("ch_other")) == 0
+
+  test "--entrypoint <name> in two arguments leaves the entry the rest":
+    let exe = build("ch_multi", "-d:entrypoint=main,tests,tool")
+    var r = run(exe, "--entrypoint", "tool", "a", "b")
+    check r.code == 0
+    check r.output == "CHOICEMARKER tool @[\"a\", \"b\"]\n"
+    r = run(exe, "--entrypoint", "main", "a")
+    check r.output == "CHOICEMARKER main @[\"a\"]\n"
+    # the selector with no name, in either form, is a usage error
+    for args in [@["--entrypoint"], @["--entrypoint="]]:
+      r = run(exe, args)
+      check r.code == 64
+      check r.output == ""
+      check "--entrypoint needs an entry name" in r.errors
+      check "main, tests, tool" in r.errors
+
+  test "negative: a malformed or reserved entry name stops the compile":
+    for i, (entry, said) in [
+        ("9lives", "an entry name matches [a-z][a-z0-9-]*, got '9lives'"),
+        ("snake_case",
+          "an entry name matches [a-z][a-z0-9-]*, got 'snake_case'"),
+        ("main", "the name 'main' is reserved for the `main:` block"),
+        ("list", "the name 'list' is reserved for the entry list")]:
+      let src = writeSource("bad_name_" & $i, "import entrypoints\n" &
+        "entryPoint \"" & entry & "\":\n  echo \"NAMED\"\n" &
+        "main:\n  echo \"MAIN\"\n")
+      checkpoint(entry)
+      check said in refusedSource(src, "ch_bad_name_" & $i)
+    # the same name registered twice, the first entry of the program
+    let twice = writeSource("bad_name_twice", """
+import entrypoints
+entryPoint "dup":
+  echo "ONE"
+entryPoint "dup":
+  echo "TWO"
+main:
+  echo "MAIN"
+""")
+    check "entry 'dup' is registered twice" in
+      refusedSource(twice, "ch_bad_name_twice")
+    # the control: a name of the allowed shape builds and runs
+    let ok = writeSource("good_name", """
+import entrypoints
+entryPoint "a9-b":
+  echo "NAMED"
+main:
+  echo "MAIN"
+""")
+    let r = compileProgram(ok, "ch_good_name", ["-d:entrypoint=a9-b"],
+      [repoDir / "src"])
+    checkpoint(r.output & r.errors)
+    require r.code == 0
+    check run(binaryOf("ch_good_name")).output == "NAMED\n"
+
+  test "the list shows a doc and arguments written as & of literals":
+    let src = writeSource("joined", """
+import entrypoints
+entryPoint "joined", doc = "the first half " & "and the second",
+           args = "[--a] " & ("[--b]"):
+  echo "JOINED"
+main(doc = "the " & "program"):
+  echo "MAIN"
+""")
+    let r = compileProgram(src, "ch_joined", ["-d:entrypoint=main,joined"],
+      [repoDir / "src"])
+    checkpoint(r.output & r.errors)
+    require r.code == 0
+    let text = run(binaryOf("ch_joined"), "--entrypoint=list").output
+    check "\nmain: the program\n" in text
+    check "\njoined: the first half and the second\n" &
+      "  arguments: [--a] [--b]\n" in text
+    # the tests entry's own arguments, written the same way
+    let tests = run(build("ch_multi", "-d:entrypoint=main,tests,tool"),
+      "--entrypoint=list").output
+    check "\n  arguments: [--list] [--list-test-cases] [--run=<pattern>]... " &
+      "[--run-exact=<test>]... [<test framework options>]\n" in tests
+
+  test "an entry's result is the process's exit code, alone or selected":
+    let src = writeSource("exit_code", """
+import entrypoints
+entryPoint "three", doc = "ends with 3":
+  echo "THREE"
+  result = 3
+main:
+  echo "MAIN"
+""")
+    for (name, flags, args) in [
+        ("ch_exit_alone", @["-d:entrypoint=three"], newSeq[string]()),
+        ("ch_exit_multi", @["-d:entrypoint=main,three"],
+          @["--entrypoint=three"])]:
+      let c = compileProgram(src, name, flags, [repoDir / "src"])
+      checkpoint(c.output & c.errors)
+      require c.code == 0
+      let r = run(binaryOf(name), args)
+      check r.code == 3
+      check r.output == "THREE\n"
+    # the control: main, which sets no result, exits 0
+    check run(binaryOf("ch_exit_multi")).code == 0
