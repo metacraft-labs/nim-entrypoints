@@ -425,3 +425,50 @@ echo "DISPATCHMARKER plain"
     require c.code == 0
     check noteDocuments(binaryOf("dp_reg_alone")) == 1
     check noteIds(binaryOf("dp_reg_alone")) == @["complete-request/1"]
+
+  test "the list shows the ids main answers under main, and an entry's under it":
+    let exe = build("dp_multi", "-d:entrypoint=main,echo,plain,tests",
+      "-d:fixtureMainProtocol")
+    var text = run(exe, "--entrypoint=list").output
+    check "\nmain: run the program\n  protocol: complete-request/1\n" in text
+    check "\necho: answer the protocol x-echo/1\n  protocol: x-echo/1\n" in text
+    # the last entry, in registration order: no protocol line follows
+    check text.endsWith("\nplain: an entry that answers no protocol\n")
+    # an entry that answers main's id takes it: main lists no protocol, and
+    # the binary names the id once
+    let comp = build("dp_comp", "-d:entrypoint=main,comp",
+      "-d:fixtureMainProtocol", "-d:fixtureCompEntry")
+    text = run(comp, "--entrypoint=list").output
+    check "\nmain: run the program\n\n" in text
+    check "\ncomp: answer completion requests\n" &
+      "  protocol: complete-request/1\n" in text
+    check text.count("complete-request/1") == 1
+    let r = run(comp, "--exec-protocol=x-other/1")
+    check r.code == 64
+    check "it answers: complete-request/1 (" in r.errors
+
+  test "negative: main takes no protocol, and is written once":
+    let withId = writeSource("main_protocol", """
+import entrypoints
+main(protocol = "x-main/1"):
+  echo "MAIN"
+""")
+    check "main takes no protocol" in refusedSource(withId,
+      "dp_main_protocol")
+    let twice = writeSource("main_twice", """
+import entrypoints
+main:
+  echo "ONE"
+main:
+  echo "TWO"
+""")
+    check "`main:` is written once" in refusedSource(twice, "dp_main_twice")
+    # the control: one main: builds
+    let once = writeSource("main_once", """
+import entrypoints
+main:
+  echo "ONE"
+""")
+    let c = compileProgram(once, "dp_main_once", [], [repoDir / "src"])
+    checkpoint(c.output & c.errors)
+    check c.code == 0
