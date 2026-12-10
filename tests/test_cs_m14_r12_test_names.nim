@@ -316,3 +316,118 @@ main:
     check listing(mustCompile(prog, "nm_loose")) == @[
       ("inner", "prog::sub/m::inner", "#1"),
       ("outer", "prog::prog::outer", "#2")]
+
+  test "quotes, backslashes and control characters reach the documents intact":
+    let src = program("escapes", header & """
+testCase "say \"hi\"\tto C:\\dir":
+  raise newException(ValueError, "line one\nline \"two\"\r\x01\x1f\\end")
+main:
+  discard
+""")
+    let exe = mustCompile(src, "nm_escapes")
+    let name = "say \"hi\"\tto C:\\dir"
+    check listing(exe) == @[(name, qualifiedOf("escapes", name), "#1")]
+    let path = answerFile("nm_escapes_run")
+    let r = run(exe, "--exec-protocol=test/1", "--out=" & path,
+      "--run-exact=#1")
+    check r.code == 1
+    let text = readAnswer(path)
+    # JSON holds no raw control character; the one line break ends the file
+    for c in text[0 ..< ^1]:
+      check c >= ' '
+    let t = parseJson(text)["tests"][0]
+    check t["name"].getStr == name
+    check t["status"].getStr == "fail"
+    check t["message"].getStr == "line one\nline \"two\"\r\x01\x1f\\end"
+
+  test "negative: a test with an empty name, an empty part or a NUL cannot be listed":
+    for i, (bad, said) in [
+        ("\"\"", "tests: a test has an empty name"),
+        ("\"a::::b\"", "tests: the test " &
+          qualifiedOf("unlistable_1", "a::::b").escape & " has an empty part"),
+        ("\"a\\0b\"", "tests: the test name " & "a\0b".escape &
+          " holds a line break")]:
+      let name = "unlistable_" & $i
+      let src = program(name, header & """
+testCase "fine":
+  echo "NAMEMARKER fine"
+registerTestCase(""" & bad & """, proc () = echo "NAMEMARKER bad")
+main:
+  discard
+""")
+      let exe = mustCompile(src, "nm_" & name)
+      checkpoint(bad)
+      # listing names every test or none
+      var r = run(exe, "--list")
+      check r.code == 70
+      check r.output == ""
+      check r.errors.startsWith(said)
+      let path = answerFile("nm_" & name)
+      r = run(exe, "--exec-protocol=test/1", "--out=" & path, "--list")
+      check r.code == 70
+      check not fileExists(path)
+      # a run of every test cannot name it in its result: nothing runs
+      r = run(exe, "--exec-protocol=test/1", "--out=" & path)
+      check r.code == 70
+      check "NAMEMARKER" notin r.output
+      check not fileExists(path)
+      # it cannot be selected, not even by its id
+      let refused = refusedSelection(exe, "#2")
+      check "no test is named so" in refused.errors
+      check "NAMEMARKER" notin refused.output
+      # the control: the other test runs by its name
+      ranOne(exe, "fine", "NAMEMARKER fine")
+
+  test "a directory with several .nimble files names the package by the first":
+    let root = scratchRoot / "names_pkg" / "two_nimbles"
+    createDir(root)
+    for name in ["zeta", "alpha", "mid"]:
+      writeFile(root / (name & ".nimble"), "version = \"0.1.0\"\n")
+    let src = root / "prog.nim"
+    writeFile(src, header & """
+testCase "t":
+  discard
+main:
+  discard
+""")
+    check listing(mustCompile(src, "nm_two_nimbles")) ==
+      @[("t", "alpha::prog::t", "#1")]
+
+  test "the list for a person names a block's tests outside when, if and case":
+    let src = program("conditional", header & """
+tests:
+  disableParamFiltering()
+  test "plain":
+    echo "NAMEMARKER plain"
+  when true:
+    test "underwhen":
+      echo "NAMEMARKER underwhen"
+  if true:
+    test "underif":
+      echo "NAMEMARKER underif"
+main:
+  discard
+""")
+    let exe = mustCompile(src, "nm_conditional", @["-d:entrypoint=main,tests"])
+    let text = run(exe, "--entrypoint=list").output
+    check ("\n  " & qualifiedOf("conditional", "plain") & "\n") in text
+    # found only when the block runs: not in the list of the binary's entries
+    check "underwhen" notin text
+    check "underif" notin text
+    # the control: the tests entry's own listing names the test under when
+    let listed = run(exe, "--entrypoint=tests", "--list").output
+    check qualifiedOf("conditional", "underwhen") in listed
+
+  test "negative: a testCase with an empty name stops the compile":
+    let src = program("empty_case", header & """
+testCase "":
+  discard
+main:
+  discard
+""")
+    for (name, flags) in [("nm_empty_case", newSeq[string]()),
+                          ("nm_empty_case_tests", @["-d:entrypoint=tests"])]:
+      let r = compile(src, name, flags)
+      check r.code != 0
+      check "testCase: a test name is not empty" in r.output & r.errors
+      check not fileExists(binaryOf(name))
