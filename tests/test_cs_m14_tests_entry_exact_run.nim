@@ -248,3 +248,42 @@ suite "test_cs_m14_tests_entry_exact_run":
     let star = run(exe, "--entrypoint=tests", "--run-exact=" & blockQ("s::a*b"))
     check star.code == 0
     check star.ranMarkers(blockMarkers) == @[blockMarkers[0]]
+
+  test "in a build nim-testutils' runner made, --run-exact with --run runs nothing":
+    # Its blocks run when the process starts, before the entry refuses the
+    # arguments: the guards must already hold every test back.
+    let exe = build("ex_blocks_runner", "blocks.nim", true,
+      "-d:testutils_test_build")
+    let r = run(exe, "--run-exact=" & blockQ("s::a*b"), "--run=s::a*b")
+    check r.code == 64
+    check "--run-exact cannot be combined with --run" in r.errors
+    check r.ranMarkers(blockMarkers).len == 0
+    check r.ranMarkers(unlistedMarkers).len == 0
+    # the control: --run-exact alone runs that test, and only it
+    let one = run(exe, "--run-exact=" & blockQ("s::a*b"))
+    check one.code == 0
+    check one.ranMarkers(blockMarkers) == @[blockMarkers[0]]
+    check one.ranMarkers(unlistedMarkers).len == 0
+
+  test "--run patterns: a trailing * matches nothing more, ? one character":
+    for (exe, sel) in casesBinaries():
+      # `abc*` matches `abc` itself
+      let trailing = run(exe, sel & @["--run=abc*"])
+      check trailing.code == 0
+      check trailing.ranMarkers(caseMarkers) == @[caseMarkers[3]]
+      # `*` alone matches every test
+      let all = run(exe, sel & @["--run=*"])
+      check all.code == 0
+      check all.ranMarkers(caseMarkers) == @caseMarkers
+      # a pattern matches a test's qualified name as well as its short name
+      let qualified = run(exe, sel & @["--run=" & caseQ("aXb")])
+      check qualified.code == 0
+      check qualified.ranMarkers(caseMarkers) == @[caseMarkers[1]]
+      let anyModule = run(exe, sel & @["--run=*::abc"])
+      check anyModule.code == 0
+      check anyModule.ranMarkers(caseMarkers) == @[caseMarkers[3]]
+      # a pattern that matches no test is refused
+      let none = run(exe, sel & @["--run=abc?"])
+      check none.code == 64
+      check "no test is named abc?" in none.errors
+      check none.ranMarkers(caseMarkers).len == 0
