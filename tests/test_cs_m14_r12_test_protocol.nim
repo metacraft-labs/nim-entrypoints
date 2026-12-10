@@ -473,3 +473,100 @@ suite "test_cs_m14_r12_test_protocol":
     let classic = run(exe)
     check classic.code == 0
     check "4 tests run" in classic.output
+
+  testOnlyCase "the answer is one line, ending with a line break":
+    let exe = testOnly()
+    for (name, args) in [("line_list", @["--list"]),
+                         ("line_run", @["--run-exact=passes"])]:
+      let path = answerFile(name)
+      check protocol(exe, path, args).code == 0
+      let text = readAnswer(path)
+      check text.endsWith("]}\n")
+      check text.count('\n') == 1
+
+  testOnlyCase "negative: an answer path that is a directory exits 70 and leaves no file":
+    let exe = testOnly()
+    # The answer is written beside the path and renamed onto it; a directory
+    # cannot be replaced, so the rename fails after the temporary file was
+    # written.
+    let dir = scratchRoot / "answer-is-a-dir"
+    removeDir(dir)
+    createDir(dir)
+    for kind, path in walkDir(dir.parentDir):
+      if path.extractFilename.startsWith("answer-is-a-dir.tmp"):
+        removeFile(path)
+    let r = protocol(exe, dir, "--list")
+    check r.code == 70
+    check dir in r.errors
+    check dirExists(dir)
+    var left: seq[string]
+    for kind, path in walkDir(dir.parentDir):
+      if path.extractFilename.startsWith("answer-is-a-dir.tmp"):
+        left.add(path)
+    check left.len == 0
+
+  testOnlyCase "negative: each refused argument of test/1 is named":
+    let exe = testOnly()
+    let path = answerFile("named_refusal")
+    for (args, said) in [
+        (@["--out=", "--list"], "tests: --out= needs a path: --out=<path>"),
+        (@["--list"], "tests: test/1 needs --out=<path>, the answer file"),
+        (@["--out=" & path, "--out=" & path, "--list"],
+          "tests: --out is given twice"),
+        (@["--out=" & path, "--run-id=", "--list"],
+          "tests: --run-id= needs a value: --run-id=<id>"),
+        (@["--out=" & path, "--slot=x", "--list"],
+          "tests: --slot=x: a slot is a decimal integer from 0"),
+        (@["--out=" & path, "--list", "--run-exact=passes"],
+          "tests: --list cannot be combined with --run-exact"),
+        (@["--out=" & path, "--bogus"],
+          "tests: \"--bogus\" is not an argument of test/1")]:
+      let r = run(exe, @["--exec-protocol=test/1"] & args)
+      check r.code == 64
+      check r.errors.startsWith(said)
+      check not fileExists(path)
+
+  test "unittest2 tests of one name each get their own result":
+    let dir = scratchRoot / "tp_dup_src"
+    createDir(dir)
+    let src = dir / "dup_units.nim"
+    writeFile(src, """
+import testutils/moduletests
+tests:
+  suite "dup":
+    test "same":
+      echo "DUPMARKER first"
+      check 1 + 1 == 2
+    test "same":
+      echo "DUPMARKER second"
+      check 1 + 1 == 3
+programMain:
+  discard
+""")
+    if "tp_dup" notin built:
+      let c = compileProgram(src, "tp_dup", ["-d:entrypoint=tests"],
+        @[testutilsPath()] & packagePaths() & @[compat])
+      checkpoint(c.output & c.errors)
+      require c.code == 0
+      built.incl("tp_dup")
+    let path = answerFile("tp_dup_all")
+    let r = protocol(binaryOf("tp_dup"), path)
+    check r.code == 1
+    let doc = answerOf(path)
+    var seen: seq[(string, string)]
+    for t in doc["tests"]:
+      seen.add((t["id"].getStr, t["status"].getStr))
+    check seen == @[("#1", "pass"), ("#2", "fail")]
+
+  testOnlyCase "negative: a slot too large for an integer exits 64":
+    let exe = testOnly()
+    let path = answerFile("slot_range")
+    var r = protocol(exe, path, "--slot=99999999999999999999", "--list")
+    check r.code == 64
+    check "--slot=99999999999999999999: out of range" in r.errors
+    check not fileExists(path)
+    r = runEnv(exe, @["--exec-protocol=test/1", "--out=" & path,
+      "--run-exact=ids"], [("EXEC_PROTOCOL_SLOT", "99999999999999999999")])
+    check r.code == 64
+    check "ANSWERMARKER" notin r.output
+    check not fileExists(path)
