@@ -10,5 +10,5 @@ deps = [
   { name = "nim-entrypoints", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-entrypoints", revision = "e81d1b4f838ace8e308e80f11cdd689dab4c0828", integrity = "git-sha1:e81d1b4f838ace8e308e80f11cdd689dab4c0828", version = "", visibility = "public", participation = "", depends = "nim-exec-protocols", tags = "" },
   # The entry above is this repository itself; its revision changes on every landing,
   # so it is kept apart from the pins below and a merge that moves one of them never touches it.
-  { name = "nim-exec-protocols", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-exec-protocols", revision = "48f0ebdb90c9a723fc33df15d1198bfad37045f1", integrity = "git-sha1:48f0ebdb90c9a723fc33df15d1198bfad37045f1", version = "", visibility = "public", participation = "", depends = "", tags = "" }
+  { name = "nim-exec-protocols", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-exec-protocols", revision = "ad6901b8f6d17e4d394d009b18bde41c4a7faa3c", integrity = "git-sha1:ad6901b8f6d17e4d394d009b18bde41c4a7faa3c", version = "", visibility = "public", participation = "", depends = "", tags = "" }
 ]

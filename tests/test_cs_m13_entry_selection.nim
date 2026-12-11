@@ -44,7 +44,7 @@ const
     ## the fixture's `compile-only`, which is built alone.
   allEntries = ["main", "tests", "complete", "completion", "help-json",
     "config-schema", "fuzz-len", "compile-only"]
-  protocolOf = [("tests", "test/1"), ("complete", "complete-request/1"),
+  protocolOf = [("tests", "test/2"), ("complete", "complete-request/1"),
     ("completion", "completion-script/1"), ("help-json", "help-json/1"),
     ("config-schema", "config-schema/1")]
     ## The protocol each entry that answers one answers.
@@ -138,7 +138,7 @@ suite "test_cs_m13_entry_selection":
   test "the note lists the protocols of the entries the binary holds":
     check noteIds(allBinary()) == protocolsOf(runtimeEntries)
     check noteIds(allBinary()) == @["complete-request/1",
-      "completion-script/1", "config-schema/1", "help-json/1", "test/1"]
+      "completion-script/1", "config-schema/1", "help-json/1", "test/2"]
     for entry in allEntries:
       checkpoint(entry)
       check noteIds(compileTimeBinary(entry)) == protocolsOf([entry])

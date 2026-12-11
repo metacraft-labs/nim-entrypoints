@@ -23,7 +23,7 @@
 ## What nim-entrypoints adds: a build that names the tests entry
 ## (``-d:entrypoint=tests``, or ``-d:entrypoint=main,tests`` with the program)
 ## lists its tests, runs them by exact name and answers the protocol
-## ``test/1`` (``--exec-protocol=test/1 --out=<path> ...``) through the entry,
+## ``test/2`` (``--exec-protocol=test/2 --out=<path> ...``) through the entry,
 ## and in the second case runs them when the program is started with
 ## ``--entrypoint=tests``. unittest2's own option and filter arguments, and
 ## ``--run=<name>``, are handed on to it. For the answer file, unittest2
@@ -79,7 +79,7 @@ proc probeFailed*() {.noreturn.} =
 
 type AnswerFormatter = ref object of OutputFormatter
   ## Reports unittest2's results to the tests entry, for the answer file of
-  ## ``test/1``: each test's status, duration and failure, and the end of
+  ## ``test/2``: each test's status, duration and failure, and the end of
   ## unittest2's run, which may come from an exit procedure.
   failure: seq[string]
 

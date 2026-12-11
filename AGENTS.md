@@ -6,7 +6,7 @@ program writes its entry in a `main:` block, libraries register more with
 (`-d:entrypoint=<name>[,<name>...]`; `main` alone by default). Only a binary
 with several entries has the run-time selector (`--entrypoint=<name>` as the
 first argument); a binary with one takes that entry's arguments bare. An
-entry may answer a machine protocol (`protocol = "test/1"`), invoked as
+entry may answer a machine protocol (`protocol = "test/2"`), invoked as
 `--exec-protocol=<id>` first, and every binary with a `main:` block carries
 the Executable Protocol Note listing the ids it answers. `README.md`
 describes the whole library; read it first. The library depends on the
@@ -50,9 +50,10 @@ the note's writer, reader and protocol ids). clispec
   under `-d:testutils_test_build`, or dropped depending on the build), test
   names (`testQualifier`: package and module from the module's file at
   compile time; ids; `--run-exact` resolution and its refusals), the
-  protocol `test/1` (`--out`, `--list`, `--run-exact`, `--run-id`/`--slot`
-  and their environment variables, `test-list/1`, `test-result/1`, the exit
-  code the document gives), the person's form (`--list`,
+  protocol `test/2` (`--out`, `--list`, `--run-exact`, `--run-id`/`--slot`
+  and their environment variables, `test-list/2`, `test-result/2`, the exit
+  code the document gives; the entry cannot declare an expected failure, so
+  it never writes `xfail`), the person's form (`--list`,
   `--list-test-cases`, `--run`, `--run-exact`), and
   `-d:entrypointsTest=<name>`, the build for one `testCase` (`testSelected`;
   the others and every `tests:` block expand to nothing, and `main:` refuses
@@ -74,7 +75,7 @@ the note's writer, reader and protocol ids). clispec
 - `tests/harness.nim`: where the dependencies are, compiling a fixture with the
   compiler that runs the test, running a program with a deadline (its
   streams are files, so a large answer cannot block it), reading a binary's
-  note with nim-exec-protocols' reader, and the caller's table of `test/1`
+  note with nim-exec-protocols' reader, and the caller's table of `test/2`
   (`testVerdict`).
 - `tests/test_cs_m13_entry_selection.nim` (fixture
   `tests/fixtures/selection/fixture.nim`): a clispec program built with
@@ -113,10 +114,12 @@ the note's writer, reader and protocol ids). clispec
   ids; repeated names; ambiguous and unknown selections (64 naming the
   candidates); package and module derivation.
 - `tests/test_cs_m14_r12_test_protocol.nim` (fixtures in
-  `tests/fixtures/answer/`): `test/1`: the two documents, batches, the run
-  id and slot, the exit code the document gives, the refusals (64, 70), the
-  `-d:testutils_test_build` refusal, unittest2 through `compat`, and what a
-  caller concludes (`testVerdict`): no document or `fail` is never a pass.
+  `tests/fixtures/answer/`): `test/2`: the two documents, batches, the run
+  id and slot, the exit code the document gives (0 for `pass` and `skip`),
+  `test/1` refused as an id the binary does not answer, the refusals (64,
+  70), the `-d:testutils_test_build` refusal, unittest2 through `compat`,
+  and what a caller concludes (`testVerdict`): no document or `fail` is
+  never a pass.
 - `tests/test_combining.nim` (fixtures in
   `tests/fixtures/combining/`): the entries each build declares in
   nim-exec-protocols' registry and whether they can be combined; the
@@ -147,14 +150,14 @@ the note's writer, reader and protocol ids). clispec
   builds with and without them; do not replace that with a copy of their
   behaviour.
 - **The protocols are contracts.** Each protocol id fixes its arguments,
-  its answer and its exit codes; within `test-list/1` and `test-result/1`
+  its answer and its exit codes; within `test-list/2` and `test-result/2`
   members are only added, never renamed or removed. Anything else is a new
-  id (`test/2`). The note's format belongs to nim-exec-protocols; this
+  id (`test/3`). The note's format belongs to nim-exec-protocols; this
   library only names the ids.
 - **The exit code of an unusable entry selection, a protocol the binary
   does not answer, or arguments a protocol does not define, is 64**
   (`usageExitCode`); an unwritable answer file is 70
-  (`answerWriteExitCode`). Under `test/1` standard output belongs to the
+  (`answerWriteExitCode`). Under `test/2` standard output belongs to the
   tests: the answer goes to the `--out` file, never to standard output.
 - **Tests kill only what they started.** A test that runs a process stops it
   by the pid it got when it started it, never by name or pattern (`pkill`,

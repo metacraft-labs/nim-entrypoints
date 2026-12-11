@@ -1,5 +1,5 @@
 ## test_cs_m14_r12_test_protocol: the tests entry answers the protocol
-## `test/1` (`--exec-protocol=test/1 --out=<path> ...`), writing its answer
+## `test/2` (`--exec-protocol=test/2 --out=<path> ...`), writing its answer
 ## to the file the caller names, and a test-only binary takes the entry's
 ## person arguments bare.
 ##
@@ -13,11 +13,11 @@
 ##
 ## Checked:
 ##
-## * `--list` writes `test-list/1`, each test with `name`, `qualified` and
+## * `--list` writes `test-list/2`, each test with `name`, `qualified` and
 ##   `id`, in listing order, whatever the order of the arguments; standard
 ##   output stays the program's. The person's `--list` prints the ids and
 ##   qualified names and writes nothing.
-## * A run writes `test-result/1`: each test as the listing names it, with
+## * A run writes `test-result/2`: each test as the listing names it, with
 ##   its status, `durationMs` (a test that sleeps 120 ms reports at least
 ##   that) and a failure's message; the process exit code is the document's
 ##   (1 when a test failed, else 0). Several `--run-exact` are a batch: each
@@ -29,7 +29,7 @@
 ## * The run id and slot: `--run-id=`/`--slot=` and the environment
 ##   variables reach the test through `testRunId()`/`testSlot()`, the
 ##   argument winning; the test's environment no longer holds them.
-## * The binary that also holds `main` answers `test/1` the same way, and a
+## * The binary that also holds `main` answers `test/2` the same way, and a
 ##   first `--out=...` there is main's.
 ## * Refusals (64, nothing run, no document): no `--out`, an empty `--out=`,
 ##   the two-word `--out P`, an unknown argument, `--list-test-cases`,
@@ -47,6 +47,16 @@
 ## * unittest2 through `compat`: each test's status, duration and the
 ##   failure's checkpoint reach the document, the exit code agrees with it,
 ##   and `--run-exact` selects one.
+## * The id: the note lists `test/2` alone, and `--exec-protocol=test/1`
+##   (the earlier test protocol) is an id the binary does not answer: 64,
+##   naming `test/2`, nothing run, no file (control: the same arguments
+##   under `test/2`).
+## * The exit rule: a run whose tests are `pass` and `skip` exits 0 (a
+##   unittest2 `skip()`), a `skip` alone exits 0, and only `fail` sets 1.
+##   This entry cannot declare a test expected to fail, so it never lists
+##   or reports `xfail`; the caller's table still reads `xfail` with exit 0
+##   as failed as expected, and `xfail` with exit 1, or `fail` with exit 0,
+##   as a failure.
 ##
 ## Under a compiler whose `std/unittest` has a test-only mode (the
 ## metacraft-labs Nim fork's), the test-only build of `suite.nim` holds two
@@ -144,8 +154,8 @@ proc run(exe: string; args: varargs[string]): RunResult =
   runEnv(exe, @args)
 
 proc protocol(exe, path: string; args: varargs[string]): RunResult =
-  ## `exe --exec-protocol=test/1 --out=<path> <args>`.
-  run(exe, @["--exec-protocol=test/1", "--out=" & path] & @args)
+  ## `exe --exec-protocol=test/2 --out=<path> <args>`.
+  run(exe, @["--exec-protocol=test/2", "--out=" & path] & @args)
 
 proc answerOf(path: string): JsonNode =
   let text = readAnswer(path)
@@ -164,13 +174,13 @@ proc resultOf(doc: JsonNode; name: string): JsonNode =
 
 suite "test_cs_m14_r12_test_protocol":
 
-  testOnlyCase "--list writes test-list/1 with each test's three names":
+  testOnlyCase "--list writes test-list/2 with each test's three names":
     let exe = testOnly()
     let path = answerFile("list_all")
     var r = protocol(exe, path, "--list")
     check r.code == 0
     let doc = answerOf(path)
-    check doc["schema"].getStr == "test-list/1"
+    check doc["schema"].getStr == "test-list/2"
     check doc.shorts == @shortNames
     for i, t in doc["tests"].getElems:
       check t["qualified"].getStr == q(shortNames[i])
@@ -180,7 +190,7 @@ suite "test_cs_m14_r12_test_protocol":
     check r.output == ""
     # the arguments come in any order
     let swapped = answerFile("list_swapped")
-    r = run(exe, "--exec-protocol=test/1", "--list", "--out=" & swapped)
+    r = run(exe, "--exec-protocol=test/2", "--list", "--out=" & swapped)
     check r.code == 0
     check answerOf(swapped) == doc
     # the person's --list prints, and writes no file
@@ -201,7 +211,7 @@ suite "test_cs_m14_r12_test_protocol":
     var r = protocol(exe, path, "--run-exact=passes")
     check r.code == 0
     var doc = answerOf(path)
-    check doc["schema"].getStr == "test-result/1"
+    check doc["schema"].getStr == "test-result/2"
     check doc.shorts == @["passes"]
     let t = doc["tests"][0]
     check t["qualified"].getStr == q("passes")
@@ -298,14 +308,14 @@ suite "test_cs_m14_r12_test_protocol":
     check "ANSWERMARKER ids run=R1 slot=3 env=/\n" in r.output
     # from the environment, which the test then no longer sees
     path = answerFile("ids_env")
-    r = runEnv(exe, @["--exec-protocol=test/1", "--out=" & path,
+    r = runEnv(exe, @["--exec-protocol=test/2", "--out=" & path,
       "--run-exact=ids"], [("EXEC_PROTOCOL_RUN_ID", "E1"),
       ("EXEC_PROTOCOL_SLOT", "7")])
     check r.code == 0
     check "ANSWERMARKER ids run=E1 slot=7 env=/\n" in r.output
     # both: the argument wins
     path = answerFile("ids_both")
-    r = runEnv(exe, @["--exec-protocol=test/1", "--out=" & path,
+    r = runEnv(exe, @["--exec-protocol=test/2", "--out=" & path,
       "--slot=2", "--run-id=A", "--run-exact=ids"],
       [("EXEC_PROTOCOL_RUN_ID", "E1"), ("EXEC_PROTOCOL_SLOT", "7")])
     check "ANSWERMARKER ids run=A slot=2 env=/\n" in r.output
@@ -317,7 +327,7 @@ suite "test_cs_m14_r12_test_protocol":
     r = runEnv(exe, @["--run-exact=ids"], [("EXEC_PROTOCOL_RUN_ID", "E1")])
     check "ANSWERMARKER ids run= slot=-1 env=E1/\n" in r.output
 
-  test "the binary that also holds main answers test/1 the same way":
+  test "the binary that also holds main answers test/2 the same way":
     let exe = withMain()
     var path = answerFile("main_list")
     var r = protocol(exe, path, "--list")
@@ -337,7 +347,7 @@ suite "test_cs_m14_r12_test_protocol":
     check r.code == 0
     check "[OK] passes" in r.output
 
-  testOnlyCase "negative: arguments test/1 does not define exit 64 and run nothing":
+  testOnlyCase "negative: arguments test/2 does not define exit 64 and run nothing":
     let exe = testOnly()
     let late = answerFile("late")
     for args in [@["--run-exact=passes"],
@@ -352,13 +362,13 @@ suite "test_cs_m14_r12_test_protocol":
                  @["--out=" & late, "--slot=x", "--list"],
                  @["--out=" & late, "--slot=-1", "--list"],
                  @["--out=" & late, "--run-exact=nonesuch"]]:
-      let r = run(exe, @["--exec-protocol=test/1"] & args)
+      let r = run(exe, @["--exec-protocol=test/2"] & args)
       check r.code == 64
       check r.errors.startsWith("tests: ")
       check "ANSWERMARKER" notin r.output
       check not fileExists(late)
       check testVerdict(r.code, "", q("passes")) == vErrored
-    let r = runEnv(exe, @["--exec-protocol=test/1", "--out=" & late,
+    let r = runEnv(exe, @["--exec-protocol=test/2", "--out=" & late,
       "--list"], [("EXEC_PROTOCOL_SLOT", "first")])
     check r.code == 64
     check "EXEC_PROTOCOL_SLOT=first" in r.errors
@@ -400,11 +410,14 @@ suite "test_cs_m14_r12_test_protocol":
     check not fileExists(path)
     check testVerdict(r.code, readAnswer(path), vanishes) == vFailed
     # a document that does not name the test is no answer for it
-    check testVerdict(0, """{"schema":"test-result/1",
+    check testVerdict(0, """{"schema":"test-result/2",
       "tests":[{"name":"other","qualified":"p::m::other","id":"#9",
       "status":"pass","durationMs":1}]}""", vanishes) == vFailed
-    # and an unknown schema is no answer
+    # and an unknown schema is no answer, the earlier test-result/1 too
     let passes = qualifiedIn("answer/ending", "passes")
+    check testVerdict(0, """{"schema":"test-result/1",
+      "tests":[{"name":"passes","qualified":"""" & passes & """",
+      "id":"#3","status":"pass","durationMs":1}]}""", passes) == vFailed
     check testVerdict(0, """{"schema":"test-result/9",
       "tests":[{"name":"passes","qualified":"""" & passes & """",
       "id":"#3","status":"pass","durationMs":1}]}""", passes) == vFailed
@@ -416,7 +429,7 @@ suite "test_cs_m14_r12_test_protocol":
 
   test "unittest2 through compat reports to the answer file":
     let exe = buildTestutils("tp_tu_tests", "-d:entrypoint=tests")
-    check noteIds(exe) == @["test/1"]
+    check noteIds(exe) == @["test/2"]
     let all = @[tu("doubling::two"), tu("doubling::zero"), tu("top level"),
       tu("second block::declared apart")]
     var path = answerFile("tu_list")
@@ -473,3 +486,70 @@ suite "test_cs_m14_r12_test_protocol":
     let classic = run(exe)
     check classic.code == 0
     check "4 tests run" in classic.output
+
+  test "the note lists test/2 alone, and test/1 is an id it does not answer":
+    let ending = build("tp_ending", fixtures / "ending.nim",
+      "-d:entrypoint=tests")
+    for exe in [withMain(), ending]:
+      check noteIds(exe) == @["test/2"]
+      check "test/1" notin noteIds(exe)
+      for args in [@["--list"], @["--run-exact=passes"], @[]]:
+        let path = answerFile("old_id_" & exe.extractFilename & "_" &
+          $args.len & (if args.len > 0: args[0][2 .. 4] else: ""))
+        let r = run(exe, @["--exec-protocol=test/1", "--out=" & path] & args)
+        check r.code == 64
+        check "does not answer the protocol 'test/1'" in r.errors
+        check "it answers: test/2" in r.errors
+        check "MARKER" notin r.output        # no test, and not main, ran
+        check not fileExists(path)
+        check testVerdict(r.code, readAnswer(path), q("passes")) == vErrored
+      # the control: the same arguments under test/2 answer
+      let path = answerFile("new_id_" & exe.extractFilename)
+      let r = protocol(exe, path, "--run-exact=passes")
+      check r.code == 0
+      check answerOf(path)["schema"].getStr == "test-result/2"
+
+  test "exit 0 when every test is pass or skip; only fail sets 1":
+    let exe = buildTestutils("tp_tu_skip", "-d:entrypoint=tests",
+      "-d:fixtureSkip")
+    let skipped = tu("skipped")
+    # every test: the passing ones and the skipped one, exit 0
+    var path = answerFile("tu_skip_all")
+    var r = protocol(exe, path)
+    check r.code == 0
+    var doc = answerOf(path)
+    check doc.resultOf("skipped")["status"].getStr == "skip"
+    check doc.resultOf("two")["status"].getStr == "pass"
+    for t in doc["tests"]:
+      check t["status"].getStr in ["pass", "skip"]
+    check testVerdict(r.code, readAnswer(path), skipped) == vSkipped
+    check testVerdict(r.code, readAnswer(path), tu("doubling::two")) ==
+      vPassed
+    # a skip alone, exit 0
+    path = answerFile("tu_skip_one")
+    r = protocol(exe, path, "--run-exact=skipped")
+    check r.code == 0
+    doc = answerOf(path)
+    check doc.shorts == @["skipped"]
+    check doc["tests"][0]["status"].getStr == "skip"
+    # the entry cannot declare an expected failure: no listing member
+    # `xfail`, and no result `xfail`, in any of its runs
+    path = answerFile("tu_skip_list")
+    check protocol(exe, path, "--list").code == 0
+    for t in answerOf(path)["tests"]:
+      check not t.hasKey("xfail")
+    let suiteRun = answerFile("suite_all_statuses")
+    discard protocol(withMain(), suiteRun)
+    for t in answerOf(suiteRun)["tests"]:
+      check t["status"].getStr in ["pass", "fail"]
+    # the caller's table for xfail, which other producers write: with exit
+    # 0 the test failed as expected; with exit 1, or `fail` with exit 0,
+    # the program is at fault and the test failed
+    let x = "p::m::x"
+    let xfailDoc = """{"schema":"test-result/2","tests":[{"name":"x",
+      "qualified":"p::m::x","id":"#1","status":"xfail","durationMs":1}]}"""
+    let failDoc = xfailDoc.replace("\"xfail\"", "\"fail\"")
+    check testVerdict(0, xfailDoc, x) == vFailedAsExpected
+    check testVerdict(1, xfailDoc, x) == vFailed
+    check testVerdict(0, failDoc, x) == vFailed
+    check testVerdict(1, failDoc, x) == vFailed

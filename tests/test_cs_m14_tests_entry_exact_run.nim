@@ -1,7 +1,7 @@
 ## test_cs_m14_tests_entry_exact_run: `--entrypoint=tests --run-exact=<test>`
 ## selects exactly the test its name names (a short or qualified name, as
 ## `--list` gives it), never as a pattern, and test names fit on one line.
-## `test/1` selects the same way; this test uses the person's form.
+## `test/2` selects the same way; this test uses the person's form.
 ##
 ## Two fixtures (`tests/fixtures/exact/`) are compiled with the real Nim and
 ## run, each built with `main` and the tests (`-d:entrypoint=main,tests`,

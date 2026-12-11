@@ -17,7 +17,7 @@
 ##   qualified name, and the same name in two modules all compile and are
 ##   listed, each with its own id. A short name that selects several tests,
 ##   and a qualified name that does, exit 64 and name every candidate's
-##   qualified name and id, through `test/1` (no document) and the person's
+##   qualified name and id, through `test/2` (no document) and the person's
 ##   form; the id, or the qualified name where it is unique, selects one.
 ## * Selection takes exactly an id, a full qualified name or a short name:
 ##   a partial qualification, `#0`, an id past the end and an unknown name
@@ -79,9 +79,9 @@ proc run(exe: string; args: varargs[string]): RunResult =
   require not result.timedOut
 
 proc listing(exe: string): seq[(string, string, string)] =
-  ## (name, qualified, id) of each test, from `test/1`'s `--list`.
+  ## (name, qualified, id) of each test, from `test/2`'s `--list`.
   let path = answerFile(exe.extractFilename & "_list")
-  let r = run(exe, "--exec-protocol=test/1", "--out=" & path, "--list")
+  let r = run(exe, "--exec-protocol=test/2", "--out=" & path, "--list")
   require r.code == 0
   for t in parseJson(readAnswer(path))["tests"]:
     result.add((t["name"].getStr, t["qualified"].getStr, t["id"].getStr))
@@ -93,7 +93,7 @@ template ranOne(exe, test, marker: string) =
   ## `--run-exact=<test>` runs exactly the test that prints `marker`.
   block:
     let path = answerFile(exe.extractFilename & "_one")
-    let r = run(exe, "--exec-protocol=test/1", "--out=" & path,
+    let r = run(exe, "--exec-protocol=test/2", "--out=" & path,
       "--run-exact=" & test)
     check r.code == 0
     check marker in r.output
@@ -103,7 +103,7 @@ template refusedSelection(exe, test: string): RunResult =
   ## `--run-exact=<test>` that must be refused: 64, no document.
   block:
     let path = answerFile(exe.extractFilename & "_refused")
-    let r = run(exe, "--exec-protocol=test/1", "--out=" & path,
+    let r = run(exe, "--exec-protocol=test/2", "--out=" & path,
       "--run-exact=" & test)
     check r.code == 64
     check not fileExists(path)

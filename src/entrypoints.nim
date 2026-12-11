@@ -37,13 +37,13 @@
 ##
 ## .. code-block:: nim
 ##   entryPoint "tests", doc = "run the program's tests",
-##              protocol = "test/1":
+##              protocol = "test/2":
 ##     runAllTests(entryArgs())
 ##
 ## * The name is a literal matching ``[a-z][a-z0-9-]*``. ``main`` belongs to
 ##   the ``main:`` block and ``list`` to the list of entries.
 ## * ``protocol`` (optional) is the id of the machine protocol the entry
-##   answers (see "Protocols" below), such as ``test/1``.
+##   answers (see "Protocols" below), such as ``test/2``.
 ## * ``doc`` is the line the list shows; ``args`` describes the entry's
 ##   arguments for the list.
 ## * ``combinable`` (optional, ``true`` when not given) says whether the
@@ -122,7 +122,7 @@
 ##
 ## A machine protocol is a way for a tool to call a program: listing and
 ## running its tests, answering a shell's completion request, printing its
-## command line as data. Each has an id, ``<name>/<major>`` (``test/1``), and
+## command line as data. Each has an id, ``<name>/<major>`` (``test/2``), and
 ## a short specification of its arguments and its answer; the package
 ## nim-exec-protocols holds the ids this library knows and describes them.
 ## Every protocol is invoked one way::
@@ -337,7 +337,7 @@ proc registerEntry*(name, doc, args: string; protocol = "";
   if protocol.len > 0:
     if not isProtocolId(protocol):
       error("entrypoints: entry '" & name & "': '" & protocol & "' is not " &
-        "a protocol id (<name>/<major>, such as test/1)")
+        "a protocol id (<name>/<major>, such as test/2)")
     if name in enabledEntries:
       for e in entryRegistry:
         if e.protocol == protocol and e.name in enabledEntries:
@@ -453,7 +453,7 @@ const
     ## The compile error for an ``entryPoint`` that still passes ``select``.
   outRemovedMessage* = "`out = true` was removed: an entry that writes a " &
     "machine answer answers a protocol (protocol = \"<id>\"), and the " &
-    "protocol's own arguments name the answer file (test/1's --out=<path>)"
+    "protocol's own arguments name the answer file (test/2's --out=<path>)"
     ## The compile error for an ``entryPoint`` that still passes ``out``.
 
 proc entryOptions*(rest: NimNode; macroName: string): EntryOptions

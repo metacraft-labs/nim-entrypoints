@@ -145,7 +145,7 @@ suite "test_cs_m13_testutils_compatible":
     check plain.output.startsWith("PROGRAM MAIN 42\n")
     check "0 tests run" in plain.output
     check noteDocuments(binaryOf("tu_base_default")) == 0
-    check noteIds(binaryOf("tu_shim_multi")) == @["test/1"]
+    check noteIds(binaryOf("tu_shim_multi")) == @["test/2"]
 
   test "the path order decides: compat searched after nim-testutils is unused":
     # compat given first is searched last, so the real moduletests wins
@@ -178,7 +178,7 @@ suite "test_cs_m13_testutils_compatible":
     # but given the protocol arguments, which unittest2 would read as
     # filters, the probe notices too, and no answer is written
     let answer = answerFile("tu_order")
-    let viaOut = run(directExe, "--exec-protocol=test/1", "--out=" & answer)
+    let viaOut = run(directExe, "--exec-protocol=test/2", "--out=" & answer)
     check viaOut.code == 64
     check "for a test filter" in viaOut.errors
     check not fileExists(answer)

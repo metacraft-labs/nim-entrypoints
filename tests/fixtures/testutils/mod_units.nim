@@ -17,6 +17,9 @@ tests:
         check double(2) == 5
   test "top level":
     check double(1) == 2
+  when defined(fixtureSkip):
+    test "skipped":
+      skip()
 
 tests:
   suite "second block":

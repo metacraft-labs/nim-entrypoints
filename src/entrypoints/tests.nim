@@ -1,6 +1,6 @@
 ## entrypoints/tests: the ``tests`` entry. List the program's tests and run
 ## all of them or some by name, for a person at a terminal or, through the
-## ``test/1`` protocol, for a tool that reads the answer from a file.
+## ``test/2`` protocol, for a tool that reads the answer from a file.
 ##
 ## .. code-block:: nim
 ##   import entrypoints
@@ -53,15 +53,15 @@
 ## listed, and listing exits with 70 (``unlistableNameExitCode``) before it
 ## prints or writes anything.
 ##
-## The protocol form: ``test/1``
+## The protocol form: ``test/2``
 ## ==============================
 ##
-## A tool calls the entry as the protocol ``test/1``, whose id the binary's
-## Executable Protocol Note lists, with ``--exec-protocol=test/1`` as the
+## A tool calls the entry as the protocol ``test/2``, whose id the binary's
+## Executable Protocol Note lists, with ``--exec-protocol=test/2`` as the
 ## first argument, in a test-only binary and in one that also holds ``main``
 ## alike::
 ##
-##   prog --exec-protocol=test/1 --out=<path> [--run-id=<id>] [--slot=<n>]
+##   prog --exec-protocol=test/2 --out=<path> [--run-id=<id>] [--slot=<n>]
 ##        [--list | --run-exact=<test>...]
 ##
 ## The arguments after the first come in any order. ``--out=<path>`` is
@@ -69,7 +69,7 @@
 ## renamed onto it) or not at all. Standard output and standard error belong
 ## to the tests.
 ##
-## * ``--list`` writes ``{"schema":"test-list/1","tests":[{"name":"add",
+## * ``--list`` writes ``{"schema":"test-list/2","tests":[{"name":"add",
 ##   "qualified":"calc::math::arith::add","id":"#1"}, ...]}``.
 ## * ``--run-exact=<test>``, one or more, runs those tests (each once, even
 ##   when named twice), in the order given, and writes their results; with
@@ -77,14 +77,24 @@
 ##   tests of one ``tests:`` block run when that block runs, in the block's
 ##   order (the framework runs them), where the first of them is named. The
 ##   results, in the order the tests ran:
-##   ``{"schema":"test-result/1","tests":[{"name":"add","qualified":"...",
+##   ``{"schema":"test-result/2","tests":[{"name":"add","qualified":"...",
 ##   "id":"#1","status":"pass","durationMs":3}, ...]}``, ``status`` being
 ##   ``pass``, ``fail`` or ``skip`` and ``message`` the failure or the reason
 ##   for a skip when there is one. After writing it the entry ends the
-##   process with exit code 1 when a test failed, else 0, so the exit code
-##   and the document always agree. When a test ends the process
+##   process with exit code 1 when a test is ``fail``, else 0, so the exit
+##   code and the document always agree. When a test ends the process
 ##   (``quit``) and exit procedures still run, the document is written with
 ##   that test as ``fail`` and the process exits with 1.
+## * ``test/2`` also has the status ``xfail``, for a test declared expected
+##   to fail that failed (a declared test that passes is ``fail``), and the
+##   listing member ``xfail`` with the declaration's reason. This entry has
+##   no way to declare a test expected to fail, neither for a ``testCase``
+##   nor for a ``tests:`` block's framework, so it never lists ``xfail`` and
+##   never reports it: every test it runs is ``pass``, ``fail`` or ``skip``.
+## * ``--exec-protocol=test/1``, the earlier test protocol, is not answered:
+##   like any id the binary does not answer, it exits with 64, names the ids
+##   the binary answers (``test/2``) on standard error, runs nothing and
+##   writes no file.
 ## * ``--run-id=<id>`` and ``--slot=<n>`` (or the environment variables
 ##   ``EXEC_PROTOCOL_RUN_ID`` and ``EXEC_PROTOCOL_SLOT``; the argument wins)
 ##   are a runner's run id and the slot the process runs in. A test reads
@@ -115,7 +125,7 @@
 ## * ``prog --run=<pattern>`` runs the tests whose short or qualified name
 ##   the pattern matches (``*`` and ``?``; ``--run`` can be repeated; a
 ##   framework's tests are selected by the framework's own filters).
-## * ``prog --run-exact=<test>`` runs the tests named as ``test/1`` names
+## * ``prog --run-exact=<test>`` runs the tests named as ``test/2`` names
 ##   them, never read as a pattern; it can be repeated, and exits with 64 on
 ##   a name that selects no test or several, and together with ``--run``.
 ##
@@ -171,7 +181,7 @@
 ## (``-d:testutils_test_build`` with no ``-d:entrypoint``) keeps the blocks
 ## where they are written, at module scope, where they run when the process
 ## starts, as nim-testutils expects; such a binary reads its arguments as
-## nim-testutils' runner passes them, does not answer ``test/1`` (its note
+## nim-testutils' runner passes them, does not answer ``test/2`` (its note
 ## does not list it) and, given ``--exec-protocol=<id>`` first, exits with
 ## 64, naming the define.
 ##
@@ -185,6 +195,18 @@
 import std/[compilesettings, exitprocs, macros, monotimes, os, strutils, times]
 import ../entrypoints
 from exec_protocols/ids import testProtocol, parseExecProtocolArgument
+
+when testProtocol != "test/2":
+  # The entry declares the literal "test/2" below (`entryPoint` takes a
+  # literal), and `protocolForm` compares the protocol it was called with
+  # against `testProtocol`. Built against a nim-exec-protocols that names
+  # another test protocol, the note would list test/2 while the entry never
+  # ran as the protocol: every call would write no answer, silently. So the
+  # mismatch stops the compile instead.
+  {.error: "entrypoints/tests answers test/2, but the nim-exec-protocols " &
+    "it is compiled against names the test protocol " & testProtocol &
+    "; update nim-exec-protocols (its pin, or the --path that names it) " &
+    "to a revision whose testProtocol is test/2".}
 
 const
   runIdVariable* = "EXEC_PROTOCOL_RUN_ID"
@@ -214,7 +236,8 @@ type
     index*: int
       ## Its place in the listing (its id is ``#<index + 1>``).
     status*: string
-      ## ``pass``, ``fail`` or ``skip``.
+      ## ``pass``, ``fail`` or ``skip``. (``test/2``'s ``xfail`` needs a
+      ## test declared expected to fail, which this entry cannot declare.)
     durationMs*: int64
     message*: string
 
@@ -315,11 +338,11 @@ when testsMode == 1:
 proc testsSelected*(): bool =
   ## Whether this process was asked to run the tests: always in a binary
   ## whose only entry is the tests, else when ``--entrypoint=tests`` or
-  ## ``--exec-protocol=test/1`` was given.
+  ## ``--exec-protocol=test/2`` was given.
   selectedEntry() == "tests"
 
 proc protocolForm*(): bool =
-  ## Whether the entry runs as the protocol ``test/1``.
+  ## Whether the entry runs as the protocol ``test/2``.
   testsSelected() and entryProtocol() == testProtocol
 
 type TestsArgs* = object
@@ -351,7 +374,7 @@ proc isDecimal(s: string): bool =
   s.len > 0 and s.allCharsInSet({'0'..'9'})
 
 proc protocolArgs(argv: openArray[string]): TestsArgs =
-  ## The arguments of ``test/1`` (in any order).
+  ## The arguments of ``test/2`` (in any order).
   for a in argv:
     if a == "--list":
       result.list = true
@@ -417,7 +440,7 @@ proc listingOnly*(): bool =
 
 proc answeredRun*(): bool =
   ## Whether this process runs tests and writes their results to the file
-  ## ``--out`` names (the protocol ``test/1``).
+  ## ``--out`` names (the protocol ``test/2``).
   when testsMode == 2:
     protocolForm() and not listingOnly()
   else:
@@ -499,7 +522,7 @@ proc displayName(index: int): string =
 
 proc matches(index: int; test: string): bool =
   ## Whether ``test`` (an id, a qualified name or a short name, as
-  ## ``test/1`` reads it) names the test at ``index``.
+  ## ``test/2`` reads it) names the test at ``index``.
   let t = listing[index]
   if t.nameProblem.len > 0:
     return false
@@ -528,7 +551,7 @@ proc listDocument(indices: seq[int]): string =
   var items: seq[string]
   for i in indices:
     items.add(testJson(i) & "}")
-  "{\"schema\":\"test-list/1\",\"tests\":[" & items.join(",") & "]}"
+  "{\"schema\":\"test-list/2\",\"tests\":[" & items.join(",") & "]}"
 
 proc resultDocument(): string =
   var items: seq[string]
@@ -539,10 +562,12 @@ proc resultDocument(): string =
       item.add(",\"message\":" & jsonQuote(o.message))
     item.add("}")
     items.add(item)
-  "{\"schema\":\"test-result/1\",\"tests\":[" & items.join(",") & "]}"
+  "{\"schema\":\"test-result/2\",\"tests\":[" & items.join(",") & "]}"
 
 proc resultExitCode(): int =
-  ## The exit code the result document gives: 1 when a test failed.
+  ## The exit code the result document gives: 1 when a test is ``fail``,
+  ## else 0. ``test/2`` exits 0 when every test is ``pass``, ``skip`` or
+  ## ``xfail``, so only ``fail`` sets 1.
   for o in outcomes:
     if o.status == "fail":
       return 1
@@ -784,7 +809,7 @@ proc runTests*(): int =
     resolveSelection(a)
   if protocol:
     # A result names each test: a program that cannot name one writes
-    # nothing (`test/1`).
+    # nothing (`test/2`).
     for i in 0 ..< listing.len:
       if (a.exact.len == 0 or i in selection) and
           listing[i].nameProblem.len > 0:
@@ -872,7 +897,7 @@ proc runTests*(): int =
   if failed > 0: 1 else: 0
 
 when testsMode == 2:
-  entryPoint "tests", doc = "run the program's tests", protocol = "test/1",
+  entryPoint "tests", doc = "run the program's tests", protocol = "test/2",
              args = "[--list] [--list-test-cases] [--run=<pattern>]... " &
                "[--run-exact=<test>]... [<test framework options>]":
     result = runTests()

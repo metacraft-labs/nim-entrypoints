@@ -7,7 +7,7 @@
 ##
 ## The fixture (`tests/fixtures/dispatch/program.nim`) has an entry `echo`
 ## that answers `x-echo/1`, an entry `plain` that answers none, the tests
-## entry (`test/1`), and a `main:` that declares `complete-request/1` under
+## entry (`test/2`), and a `main:` that declares `complete-request/1` under
 ## `-d:fixtureMainProtocol` (`addMainProtocol`, the hook clispec uses);
 ## under `-d:fixtureCompEntry` an entry `comp` answers that id as well. Each
 ## prints the protocol it runs under and its arguments. Small programs the
@@ -16,7 +16,7 @@
 ## Checked:
 ##
 ## * A binary with several entries: `--exec-protocol=x-echo/1 a b` runs
-##   `echo` with `a b` under `x-echo/1`; `--exec-protocol=test/1 ...` runs
+##   `echo` with `a b` under `x-echo/1`; `--exec-protocol=test/2 ...` runs
 ##   the tests; `--exec-protocol=complete-request/1 ...` runs `main` with
 ##   every argument, the protocol argument included; an id the binary does
 ##   not answer, and a malformed one, exit 64 naming the ids it answers and
@@ -45,7 +45,7 @@
 ##   `import entrypoints`, or before it: either way the binary carries one
 ##   note listing the id once (also when `addMainProtocol` adds it again),
 ##   and the id reaches `main`. Before the import, an entry's id (the tests
-##   entry's `test/1`) cannot join the note the library already wrote: the
+##   entry's `test/2`) cannot join the note the library already wrote: the
 ##   compile stops and names the fix (control: the import first builds,
 ##   one note with both ids). Control: the library alone writes its note.
 ## * Refused at compile time: two entries of one binary that answer one id
@@ -100,7 +100,7 @@ suite "test_cs_m14_r12_protocol_dispatch":
   test "a binary with several entries dispatches the protocol argument":
     let exe = build("dp_multi", "-d:entrypoint=main,echo,plain,tests",
       "-d:fixtureMainProtocol")
-    check noteIds(exe) == @["complete-request/1", "test/1", "x-echo/1"]
+    check noteIds(exe) == @["complete-request/1", "test/2", "x-echo/1"]
     var r = run(exe, "--exec-protocol=x-echo/1", "a", "b")
     check r.code == 0
     check r.output == line("echo", "x-echo/1", ["a", "b"])
@@ -108,11 +108,11 @@ suite "test_cs_m14_r12_protocol_dispatch":
     r = run(exe, "--exec-protocol=complete-request/1", "zsh", "w")
     check r.output == line("main", "complete-request/1",
       ["--exec-protocol=complete-request/1", "zsh", "w"])
-    # the tests answer test/1
+    # the tests answer test/2
     let path = answerFile("dp_multi_list")
-    r = run(exe, "--exec-protocol=test/1", "--out=" & path, "--list")
+    r = run(exe, "--exec-protocol=test/2", "--out=" & path, "--list")
     check r.code == 0
-    check "\"schema\":\"test-list/1\"" in readAnswer(path)
+    check "\"schema\":\"test-list/2\"" in readAnswer(path)
     # without the protocol argument: the selector, then main
     r = run(exe, "--entrypoint=echo", "a")
     check r.output == line("echo", "", ["a"])
@@ -139,7 +139,7 @@ suite "test_cs_m14_r12_protocol_dispatch":
       check r.code == 64
       check r.output == ""
       check ("does not answer the protocol '" & id & "'") in r.errors
-      check "it answers: test/1, x-echo/1, complete-request/1" in r.errors
+      check "it answers: test/2, x-echo/1, complete-request/1" in r.errors
     # the control: the same arguments with an id it answers
     check run(exe, "--exec-protocol=x-echo/1", "a").code == 0
 
@@ -152,14 +152,14 @@ suite "test_cs_m14_r12_protocol_dispatch":
     check r.output == line("echo", "", ["a", "--exec-protocol=x-echo/1"])
     r = run(echo, "--entrypoint=echo")
     check r.output == line("echo", "", ["--entrypoint=echo"])
-    r = run(echo, "--exec-protocol=test/1", "--out=x", "--list")
+    r = run(echo, "--exec-protocol=test/2", "--out=x", "--list")
     check r.code == 64
     check r.output == ""
     let tests = build("dp_tests", "-d:entrypoint=tests")
-    check noteIds(tests) == @["test/1"]
+    check noteIds(tests) == @["test/2"]
     r = run(tests, "--exec-protocol=x-echo/1")
     check r.code == 64
-    check "it answers: test/1" in r.errors
+    check "it answers: test/2" in r.errors
     # an entry that answers no protocol, alone: no note id, and a protocol
     # argument is refused
     let plain = build("dp_plain", "-d:entrypoint=plain")
@@ -191,7 +191,7 @@ suite "test_cs_m14_r12_protocol_dispatch":
     let plain = build("dp_main")
     check noteDocuments(plain) == 1
     check noteIds(plain).len == 0
-    for id in ["complete-request/1", "test/1", "x-echo/1", ""]:
+    for id in ["complete-request/1", "test/2", "x-echo/1", ""]:
       r = run(plain, "--exec-protocol=" & id, "x")
       check r.code == 64
       check r.output == ""
@@ -214,7 +214,7 @@ suite "test_cs_m14_r12_protocol_dispatch":
   test "main's id is listed only when the binary holds main":
     let tests = build("dp_tests_mainid", "-d:entrypoint=tests",
       "-d:fixtureMainProtocol")
-    check noteIds(tests) == @["test/1"]
+    check noteIds(tests) == @["test/2"]
     let r = run(tests, "--exec-protocol=complete-request/1")
     check r.code == 64
 
@@ -378,7 +378,7 @@ import entrypoints
 
   test "before `import entrypoints`, an entry's id cannot join the note":
     # The library wrote the note before nim-entrypoints was imported, and
-    # the tests entry answers test/1, which that note does not list: the
+    # the tests entry answers test/2, which that note does not list: the
     # compile stops and names the fix. Control: the same program with the
     # import first builds and lists both ids in one note.
     discard writeSource("ownline", ownline)
@@ -393,7 +393,7 @@ testCase "t1":
     let m = refusedSource(late, "dp_reg_before_tests",
       "-d:entrypoint=main,tests")
     check "nim-entrypoints writes this program's Executable Protocol " &
-      "Note, listing test/1, complete-request/1, but ownline's " &
+      "Note, listing test/2, complete-request/1, but ownline's " &
       "ownCommandLine already wrote it at " in m
     check "reg_before_tests.nim(2, 16), listing complete-request/1" in m
     check "import entrypoints (or a module that imports it) before " in m
@@ -411,7 +411,7 @@ testCase "t1":
     require c.code == 0
     let exe = binaryOf("dp_reg_first_tests")
     check noteDocuments(exe) == 1
-    check noteIds(exe) == @["complete-request/1", "test/1"]
+    check noteIds(exe) == @["complete-request/1", "test/2"]
 
   test "the control: the library alone writes its own note":
     discard writeSource("ownline", ownline)

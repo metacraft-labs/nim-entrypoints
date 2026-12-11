@@ -40,7 +40,7 @@
 ## * `-d:entrypointsManifest=<path>`, which an earlier version read, writes
 ##   no file and changes nothing else.
 ## * The note, read with nim-exec-protocols' reader: no id in a binary that
-##   holds `main` alone or an entry that answers none, `test/1` where the
+##   holds `main` alone or an entry that answers none, `test/2` where the
 ##   tests entry is; `readelf -n` shows it as an `EXECPROTO` note in
 ##   `.note.exec-protocols`; it survives `strip`. Negative controls: with the
 ##   section removed (`objcopy --remove-section`), and in a Nim program that
@@ -115,7 +115,7 @@ suite "test_cs_m14_r12_entry_choice":
       check r.code == 0
       check r.output == "CHOICEMARKER main " & $args & "\n"
     # a protocol argument first is refused: the binary answers none
-    let p = run(exe, "--exec-protocol=test/1", "--out=x", "--list")
+    let p = run(exe, "--exec-protocol=test/2", "--out=x", "--list")
     check p.code == 64
     check p.output == ""
     check "it answers no protocol" in p.errors
@@ -164,7 +164,7 @@ suite "test_cs_m14_r12_entry_choice":
     let text = r.output
     check text.startsWith("program: the entries of this binary")   # the program's name
     check "\nmain: run the program\n" in text
-    check "\ntests: run the program's tests\n  protocol: test/1\n" in text
+    check "\ntests: run the program's tests\n  protocol: test/2\n" in text
     check ("  " & qualifiedIn("choice/program", "t1") & "\n") in text
     check "\ntool: an entry of the program's own\n" in text
     check "fuzz-len" notin text and "solo" notin text
@@ -285,8 +285,8 @@ main:
   test "every binary carries a note listing its entries' protocols":
     for (name, flags, ids) in [
         ("ch_default", newSeq[string](), newSeq[string]()),
-        ("ch_tests", @["-d:entrypoint=tests"], @["test/1"]),
-        ("ch_multi", @["-d:entrypoint=main,tests,tool"], @["test/1"]),
+        ("ch_tests", @["-d:entrypoint=tests"], @["test/2"]),
+        ("ch_multi", @["-d:entrypoint=main,tests,tool"], @["test/2"]),
         ("ch_tool", @["-d:entrypoint=tool"], newSeq[string]()),
         ("ch_fuzz", @["-d:entrypoint=fuzz-len"], newSeq[string]())]:
       let exe = build(name, flags)
@@ -306,7 +306,7 @@ main:
     let r = runProgram(tool("strip"), ["-o", stripped, src])
     check r.code == 0
     check noteFoundInSection(stripped)
-    check noteIds(stripped) == @["test/1"]
+    check noteIds(stripped) == @["test/2"]
     # the control: strip did remove something (the symbol table)
     check getFileSize(stripped) < getFileSize(src)
 
@@ -321,7 +321,7 @@ main:
     let exe = build("ch_manifest", "-d:entrypoint=main,tests,tool",
       "-d:entrypointsManifest=" & manifest)
     check not fileExists(manifest)
-    check noteIds(exe) == @["test/1"]
+    check noteIds(exe) == @["test/2"]
     check run(exe, "--entrypoint=tool", "a").output ==
       "CHOICEMARKER tool @[\"a\"]\n"
 

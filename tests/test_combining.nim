@@ -32,7 +32,7 @@
 ##   with `import entrypoints` after it (a late import). With `main` alone,
 ##   in both orders as well. Each compile stops, the message names both
 ##   entries and both declaring statements, and no binary is left. Control:
-##   the library alone builds, with one note listing `test/1` and one entry.
+##   the library alone builds, with one note listing `test/2` and one entry.
 ## * nim-entrypoints with a clispec description of the program's own command
 ##   line (`cliOwnCommandLine`): one entry, `main`, and the program builds.
 ##   clispec declares `main` itself, ahead of `main:`, so the declaration
@@ -143,7 +143,7 @@ suite "test_combining":
     let t = run(exe, "--entrypoint=tests")
     check t.code == 0
     check "COMBINEMARKER test" in t.output
-    check noteIds(exe) == @["test/1"]
+    check noteIds(exe) == @["test/2"]
 
   test "a fuzz target alone: AFL-shape combinable, libFuzzer harness not":
     let afl = builds(fixture, "cb_afl", ["-d:entrypoint=fuzz-len"],
@@ -259,7 +259,7 @@ static:
     check e == @[entryLine("tests", false, soleBy)]
     let exe = binaryOf("cb_sole_alone")
     check noteDocuments(exe) == 1
-    check noteIds(exe) == @["test/1"]
+    check noteIds(exe) == @["test/2"]
     check run(exe).output == "SOLE a\nSOLE b\n"
 
   test "with clispec's own command line: one entry, main":

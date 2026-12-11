@@ -191,7 +191,7 @@ proc normalizeTimings*(s: string): string =
     inc i
 
 # ---------------------------------------------------------------------------
-# The answer file of `test/1` (`--out=<path>`), and what a caller concludes
+# The answer file of `test/2` (`--out=<path>`), and what a caller concludes
 # from it.
 # ---------------------------------------------------------------------------
 
@@ -212,6 +212,9 @@ type Verdict* = enum
   ## What a runner concludes about one test it ran alone in a process.
   vPassed = "passed"
   vSkipped = "skipped"
+  vFailedAsExpected = "failed as expected"
+    ## ``xfail``: a test declared expected to fail failed; the run does not
+    ## fail.
   vFailed = "failed"
   vErrored = "errored"
     ## A usage error (64) or an unwritable answer path (70): not a test
@@ -219,8 +222,9 @@ type Verdict* = enum
   vCrashed = "crashed"
 
 proc testVerdict*(code: int; answer, qualified: string): Verdict =
-  ## The caller's table of `test/1`: the exit code and the result document
-  ## together decide; neither alone makes a pass. A missing, empty,
+  ## The caller's table of `test/2`: the exit code and the result document
+  ## together decide; neither alone makes a pass. Exit 0 goes with `pass`,
+  ## `skip` and `xfail`, exit 1 with `fail`. A missing, empty,
   ## unparsable or unknown-schema document, one that does not name the test
   ## (by its qualified name), or one whose status disagrees with the exit
   ## code, is no answer, and no answer is a failure. (The runner that keeps
@@ -234,7 +238,7 @@ proc testVerdict*(code: int; answer, qualified: string): Verdict =
   if answer.len > 0:
     try:
       let doc = parseJson(answer)
-      if doc{"schema"}.getStr == "test-result/1":
+      if doc{"schema"}.getStr == "test-result/2":
         for t in doc["tests"]:
           if t["qualified"].getStr == qualified:
             status = t["status"].getStr
@@ -245,6 +249,7 @@ proc testVerdict*(code: int; answer, qualified: string): Verdict =
   case status
   of "pass": vPassed
   of "skip": vSkipped
+  of "xfail": vFailedAsExpected
   else: vFailed
 
 # ---------------------------------------------------------------------------
