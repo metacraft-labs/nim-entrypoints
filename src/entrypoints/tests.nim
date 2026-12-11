@@ -120,7 +120,10 @@
 ##   a name that selects no test or several, and together with ``--run``.
 ##
 ## Every other argument is handed to the test framework of ``tests:``
-## blocks.
+## blocks (``frameworkArgs()``: the ``--run`` patterns, then those
+## arguments), except the first ``--``, which is dropped. The arguments
+## after that ``--`` are read as before it: it does not end the entry's
+## own options.
 ##
 ## One test, one binary
 ## =====================

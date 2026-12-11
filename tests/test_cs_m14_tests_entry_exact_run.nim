@@ -287,3 +287,34 @@ suite "test_cs_m14_tests_entry_exact_run":
       check none.code == 64
       check "no test is named abc?" in none.errors
       check none.ranMarkers(caseMarkers).len == 0
+
+  test "the framework's arguments: the --run patterns, then the rest without the first --":
+    let dir = scratchRoot / "exact_src"
+    createDir(dir)
+    let src = dir / "framework_args.nim"
+    writeFile(src, """
+import entrypoints
+import entrypoints/tests
+testCase "frame":
+  echo "FRAMEWORKARGS ", frameworkArgs()
+main:
+  discard
+""")
+    let c = compileProgram(src, "ex_framework_args", ["-d:entrypoint=tests"],
+      [repoDir / "src"])
+    checkpoint(c.output & c.errors)
+    require c.code == 0
+    let exe = binaryOf("ex_framework_args")
+    var r = run(exe, "--run=fra*", "--", "a", "--", "b")
+    check r.code == 0
+    check "FRAMEWORKARGS @[\"fra*\", \"a\", \"--\", \"b\"]\n" in r.output
+    # what follows the dropped `--` is read as before it
+    r = run(exe, "--", "--list")
+    check r.code == 0
+    check r.output == "#1 " & entrypointsPrefix &
+      ".nimcache/test-builds/exact_src/framework_args::frame\n"
+    # under test/1 the protocol defines every argument: none for a framework
+    let path = answerFile("ex_framework_args")
+    r = run(exe, "--exec-protocol=test/1", "--out=" & path)
+    check r.code == 0
+    check "FRAMEWORKARGS @[]\n" in r.output

@@ -344,7 +344,10 @@ The arguments, written for a test-only binary:
 - `prog --run=<pattern>` runs the tests whose short or qualified name the
   pattern matches (repeat `--run`; `*` and `?` match; a test framework's
   tests are selected by its own filters, `suite::name` for unittest2).
-  Arguments the framework takes itself pass through to it.
+  Arguments the framework takes itself pass through to it
+  (`frameworkArgs()`: the `--run` patterns, then the other arguments), all
+  but the first `--`, which is dropped. The arguments after that `--` are
+  read as before it: it does not end the entry's own options.
 - `prog --run-exact=<test>` runs the test that `<test>` names ([Naming a
   test](#naming-a-test)), never read as a pattern: a test named `a*b` runs
   alone, not with `aXb`. A name that selects no test, or several, exits with
