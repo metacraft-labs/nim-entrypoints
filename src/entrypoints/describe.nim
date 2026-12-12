@@ -26,9 +26,12 @@
 ##   main:
 ##     discard Tool.load(entryArgs())
 ##
-## The entries are in a binary when its build names them, with ``main``:
-## ``-d:entrypoint=main,complete,completion,help-json,config-schema`` (or the
-## ones it needs). A build that names none holds ``main`` alone.
+## A build that names no entries holds the four beside ``main``, since they
+## can share the binary with it: ``describeProgram`` enables them by default
+## (``enableEntryByDefault``), and the binary has the run-time selector and
+## the ``list`` entry. A build that names its entries holds exactly those:
+## ``-d:entrypoint=main`` builds ``main`` alone, and
+## ``-d:entrypoint=main,complete`` ``main`` and the completion request.
 ##
 ## A tool calls them as protocols, ``tool --exec-protocol=help-json/1 run``;
 ## a person can also select them by name, ``tool --entrypoint=help-json
@@ -176,7 +179,12 @@ proc describeUsage*(message: string): int =
   usageExitCode
 
 template describeProgram*(T: typedesc) =
-  ## Registers the self-description entries for the clispec program ``T``.
+  ## Registers the self-description entries for the clispec program ``T``,
+  ## and enables them by default: a build that names no entries holds them
+  ## beside ``main``.
+  static:
+    for name in ["complete", "completion", "help-json", "config-schema"]:
+      enableEntryByDefault(name)
   entryPoint "complete",
              doc = "answer a shell's completion request",
              args = "<shell> <words...>", protocol = "complete-request/1":

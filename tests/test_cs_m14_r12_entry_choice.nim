@@ -17,8 +17,11 @@
 ##   No other
 ##   entry's code is in it: their marker strings are absent, and so are the
 ##   tests entry's runner (`runTests`) and the selector (`entryPrelude`,
-##   `entryUsageError`), detected by the names the binary holds for its
-##   procedures. `-d:entrypointRuntime=off` builds the same binary.
+##   `entryUsageError`, `parseSelector`, `callAmongEntries`), detected by
+##   the names the binary holds for its procedures: a program none of whose
+##   libraries enables an entry by default is unchanged by that rule (the
+##   self-description entries are, in test_cs_m13_entry_selection).
+##   `-d:entrypointRuntime=off` builds the same binary.
 ## * `-d:entrypoint=main,tests,tool`: the selector and the list are there;
 ##   each entry runs by name; an entry the build did not name exits 64 and
 ##   the error names the binary's entries; `--entrypoint=list` prints, for a
@@ -37,6 +40,15 @@
 ##   combined), or with no fuzz target named. Controls: each fixed list
 ##   builds, the same program without `select` builds, and the harness alone
 ##   builds.
+## * An entry a library enables by default (`enableEntryByDefault`, here
+##   without describeProgram): a build that names no entries holds it beside
+##   `main` and behaves exactly as the build that names both (exit code,
+##   output and errors over the same arguments: the selector, the list, an
+##   unknown entry, a protocol the binary does not answer); a build that
+##   names its entries holds exactly those. Refused at compile time: the
+##   call after `main:` or after the entry is registered, `tests`, `main`,
+##   `list`, a name no library registers, and an entry that cannot be
+##   combined.
 ## * `-d:entrypointsManifest=<path>`, which an earlier version read, writes
 ##   no file and changes nothing else.
 ## * The note, read with nim-exec-protocols' reader: no id in a binary that
@@ -120,7 +132,11 @@ suite "test_cs_m14_r12_entry_choice":
     check p.output == ""
     check "it answers no protocol" in p.errors
     check held("ch_default") == @["CHOICEMARKER main"]
-    for symbol in ["runTests", "entryPrelude", "entryUsageError"]:
+    # (`parseSelector` and `callAmongEntries`: a program whose libraries
+    # enable no entry by default holds no code of the selector a library's
+    # default entries would give it)
+    for symbol in ["runTests", "entryPrelude", "entryUsageError",
+                   "parseSelector", "callAmongEntries"]:
       checkpoint(symbol)
       check not binaryHolds("ch_default", symbol)
     # -d:entrypointRuntime=off is the same build
@@ -131,7 +147,8 @@ suite "test_cs_m14_r12_entry_choice":
     # the control: the binary that holds the tests has their code, and the
     # selector's
     discard build("ch_multi", "-d:entrypoint=main,tests,tool")
-    for symbol in ["runTests", "entryPrelude", "entryUsageError"]:
+    for symbol in ["runTests", "entryPrelude", "entryUsageError",
+                   "parseSelector"]:
       checkpoint(symbol)
       check binaryHolds("ch_multi", symbol)
 
@@ -250,6 +267,117 @@ main:
     checkpoint(r.output & r.errors)
     require r.code == 0
     check run(binaryOf("ch_knob_none"), "--entrypoint=old").output == "OLD\n"
+
+  test "an entry a library enables by default joins main when the build names none":
+    # A library of the program's own enables `tool` by default; `solo` is
+    # an ordinary entry. No describeProgram, so this is the mechanism alone.
+    let src = writeSource("by_default", """
+import entrypoints
+static: enableEntryByDefault("tool")
+entryPoint "tool", doc = "an entry enabled by default":
+  echo "DEFAULTMARKER tool ", entryArgs()
+entryPoint "solo", doc = "an ordinary entry":
+  echo "DEFAULTMARKER solo"
+main:
+  echo "DEFAULTMARKER main ", entryArgs()
+""")
+    template buildIt(name: string; flags: varargs[string]): string =
+      block:
+        let r = compileProgram(src, name, flags, [repoDir / "src"])
+        checkpoint(r.output & r.errors)
+        require r.code == 0
+        binaryOf(name)
+    let byDefault = buildIt("ch_by_default")
+    let named = buildIt("ch_by_default_named", "-d:entrypoint=main,tool")
+    check binaryHolds("ch_by_default", "DEFAULTMARKER tool")
+    check not binaryHolds("ch_by_default", "DEFAULTMARKER solo")
+    check binaryHolds("ch_by_default", "callAmongEntries")
+    # the binary behaves exactly as one whose build names main and the
+    # entry: the selector, the list, the unknown-entry message, the protocol
+    # refusal (the program's name aside)
+    for args in [newSeq[string](), @["a", "b"], @["--entrypoint=tool", "x"],
+                 @["--entrypoint", "tool"], @["--entrypoint=main", "y"],
+                 @["--entrypoint=list"], @["--entrypoint=solo"],
+                 @["--entrypoint=tests"], @["--entrypoint"],
+                 @["--entrypoint="], @["--exec-protocol=test/2"]]:
+      let d = run(byDefault, args)
+      let n = run(named, args)
+      checkpoint(args.join(" "))
+      check d.code == n.code
+      check d.output == n.output
+      check d.errors.replace("ch_by_default:", "<program>:") ==
+        n.errors.replace("ch_by_default_named:", "<program>:")
+    check run(byDefault, "--entrypoint=tool", "x").output ==
+      "DEFAULTMARKER tool @[\"x\"]\n"
+    check run(byDefault, "--entrypoint=main", "y").output ==
+      "DEFAULTMARKER main @[\"y\"]\n"
+    let unknown = run(byDefault, "--entrypoint=solo")
+    check unknown.code == 64
+    check "the entries of this binary are: main, tool" in unknown.errors
+    # a build that names its entries holds exactly those
+    let mainOnly = buildIt("ch_by_default_main", "-d:entrypoint=main")
+    check not binaryHolds("ch_by_default_main", "DEFAULTMARKER tool")
+    for symbol in ["entryPrelude", "parseSelector", "callAmongEntries"]:
+      checkpoint(symbol)
+      check not binaryHolds("ch_by_default_main", symbol)
+    check run(mainOnly, "--entrypoint=tool").output ==
+      "DEFAULTMARKER main @[\"--entrypoint=tool\"]\n"
+    discard buildIt("ch_by_default_solo", "-d:entrypoint=solo")
+    check not binaryHolds("ch_by_default_solo", "DEFAULTMARKER tool")
+    check binaryHolds("ch_by_default_solo", "DEFAULTMARKER solo")
+
+  test "negative: what enableEntryByDefault refuses":
+    # after `main:`: the statement goes above it
+    var m = refusedSource(writeSource("default_after_main", """
+import entrypoints
+main:
+  echo "MAIN"
+static: enableEntryByDefault("late")
+"""), "ch_default_after_main")
+    check "enableEntryByDefault('late') after `main:`" in m
+    check "goes above `main:`" in m
+    # after the entry was registered
+    m = refusedSource(writeSource("default_after_entry", """
+import entrypoints
+entryPoint "tool":
+  echo "TOOL"
+static: enableEntryByDefault("tool")
+main:
+  echo "MAIN"
+"""), "ch_default_after_entry")
+    check "enableEntryByDefault('tool') after the entry was registered" in m
+    # the tests entry, main and list
+    for name in ["tests", "main", "list"]:
+      m = refusedSource(writeSource("default_" & name, """
+import entrypoints
+static: enableEntryByDefault("""" & name & """")
+main:
+  echo "MAIN"
+"""), "ch_default_" & name)
+      if name == "tests":
+        check "the tests entry is in a binary when its build names it" in m
+      else:
+        check ("'" & name & "' is not the name of an entry") in m
+    # an entry enabled by default that no library registers
+    m = refusedSource(writeSource("default_unregistered", """
+import entrypoints
+static: enableEntryByDefault("ghost")
+main:
+  echo "MAIN"
+"""), "ch_default_unregistered")
+    check "'ghost' was enabled by default" in m
+    # an entry enabled by default that cannot be combined: the combining
+    # rule holds for it as for a named one (nim-exec-protocols' registry)
+    m = refusedSource(writeSource("default_alone", """
+import entrypoints
+static: enableEntryByDefault("alone")
+entryPoint "alone", combinable = false:
+  echo "ALONE"
+main:
+  echo "MAIN"
+"""), "ch_default_alone")
+    check "cannot be combined with any other entry point" in m
+    check "alone" in m
 
   test "negative: a libFuzzer harness must be its binary's only entry":
     # nim-exec-protocols' registry refuses it: the harness's entry cannot

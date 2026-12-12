@@ -2,8 +2,15 @@
 ## self-description and fuzz entries (`tests/fixtures/selection/fixture.nim`)
 ## is compiled with the real Nim and run, many ways.
 ##
-## * With no define it holds and runs `main` alone. Built with every entry
-##   named (`-d:entrypoint=main,tests,...`), its list names them and its
+## * With no define it holds `main` and the four self-description entries
+##   `describeProgram` enables by default, with the run-time selector, and
+##   its note lists their four protocols; it holds no other entry's code (the
+##   tests, the fuzz target, the entry built alone). A list that leaves them
+##   out excludes them: `-d:entrypoint=main` holds and runs `main` alone,
+##   `-d:entrypoint=main,complete` holds `main` and the completion request,
+##   and a test-only build (`-d:entrypoint=tests`, `-d:testutils_test_build`)
+##   holds none of them. Built with every entry named
+##   (`-d:entrypoint=main,tests,...`), its list names them and its
 ##   Executable Protocol Note lists the protocols they answer.
 ## * Every entry runs when named at run time in that binary
 ##   (`--entrypoint=<name>`, and the two-word `--entrypoint <name>`), and
@@ -23,7 +30,8 @@
 ## * A binary built for one entry holds no code of the others: marker strings
 ##   that only the other entries print are absent from the binary, and its
 ##   note lists that entry's protocol alone. `-d:entrypointRuntime=off`
-##   builds `main` alone, without the selector.
+##   builds `main` alone, without the selector or the self-description
+##   entries.
 ## * Negative controls: an unknown entry (at run time and at compile time)
 ##   fails with an error naming the entries that exist, an entry the binary
 ##   was not built with is unknown at run time, a failing test makes the
@@ -44,6 +52,14 @@ const
     ## the fixture's `compile-only`, which is built alone.
   allEntries = ["main", "tests", "complete", "completion", "help-json",
     "config-schema", "fuzz-len", "compile-only"]
+  describeEntries = ["complete", "completion", "help-json", "config-schema"]
+    ## The entries `describeProgram` registers and enables by default.
+  describeMarkers = [("config-schema", "json-schema.org/draft/2020-12"),
+    ("completion", "_clispec_complete_"), ("complete", "completionReply"),
+    ("help-json", "helpJson")]
+    ## Strings each self-description entry's code alone puts in a binary
+    ## (the last two are procedure names, which the binary holds exactly
+    ## when the procedure is compiled in).
   protocolOf = [("tests", "test/2"), ("complete", "complete-request/1"),
     ("completion", "completion-script/1"), ("help-json", "help-json/1"),
     ("config-schema", "config-schema/1")]
@@ -62,7 +78,8 @@ proc build(name: string; flags: varargs[string]): string =
   binaryOf(name)
 
 proc defaultBinary(): string =
-  ## The fixture as built with no define: `main` alone.
+  ## The fixture as built with no define: `main` and the self-description
+  ## entries `describeProgram` enables by default.
   build("fx_default")
 
 proc allBinary(): string =
@@ -100,25 +117,108 @@ proc entryNamesIn(list: string): seq[string] =
 
 suite "test_cs_m13_entry_selection":
 
-  test "with no define the program holds and runs main alone":
-    let r = run(defaultBinary())
+  test "with no define the program holds main and the self-description entries":
+    let exe = defaultBinary()
+    var r = run(exe)
     check r.code == 0
     check r.output == "MAINMARKER verbose=false selector=[]\n"
-    # none of the other entries ran, and a `tests:` block did not run
-    for marker in ["TESTMARKER", "FUZZMARKER", "COMPILEONLYMARKER"]:
-      check marker notin r.output
     # main's arguments are the program's own, parsed by its clispec description
-    let r2 = run(defaultBinary(), "--verbose", "run", "x")
-    check r2.output == "MAINMARKER verbose=true selector=[]\n"
-    # there is no selector: the word reaches main's command line, where the
-    # clispec description takes it as its internal parameter
-    let r3 = run(defaultBinary(), "--entrypoint=tests")
-    check r3.output == "MAINMARKER verbose=false selector=[tests]\n"
-    check noteDocuments(defaultBinary()) == 1
-    check noteIds(defaultBinary()).len == 0
-    for marker in ["TESTMARKER", "FUZZMARKER", "COMPILEONLYMARKER",
-                   "json-schema.org/draft/2020-12"]:
+    r = run(exe, "--verbose", "run", "x")
+    check r.output == "MAINMARKER verbose=true selector=[]\n"
+    # the binary holds several entries, so it has the selector and the list:
+    # main and describeProgram's four, in registration order, and no other
+    r = run(exe, "--entrypoint=list")
+    check r.code == 0
+    check "MAINMARKER" notin r.output
+    check entryNamesIn(r.output) == @["main"] & @describeEntries
+    # an entry the build did not name and no library enabled is unknown
+    for name in ["tests", "fuzz-len", "compile-only"]:
+      r = run(exe, "--entrypoint=" & name)
+      check r.code == 64
+      check ("unknown entry '" & name & "'") in r.errors
+      check "main, complete, completion, help-json, config-schema" in r.errors
+      check r.output == ""
+    # the note lists the four protocols, and each answers
+    check noteDocuments(exe) == 1
+    check noteIds(exe) == protocolsOf(describeEntries)
+    r = run(exe, "--exec-protocol=complete-request/1", "zsh", "run", "--ver")
+    check r.code == 0 and r.output == "--verbose\tTalk more\n"
+    r = run(exe, "--exec-protocol=completion-script/1", "zsh")
+    check r.code == 0
+    check "--exec-protocol=complete-request/1" in r.output
+    r = run(exe, "--exec-protocol=help-json/1", "run")
+    check r.code == 0
+    check parseJson(r.output)["command"]["path"] == %*["run"]
+    r = run(exe, "--exec-protocol=config-schema/1")
+    check r.code == 0
+    check parseJson(r.output)["$id"].getStr == "fx.config.v1"
+    r = run(exe, "--entrypoint=help-json")
+    check r.code == 0
+    check parseJson(r.output)["schema"].getStr == "clispec-help/1"
+    # the four entries' code is there; no other entry's is
+    for (owner, marker) in describeMarkers:
+      checkpoint(owner & ": " & marker)
+      check binaryHolds("fx_default", marker)
+    for marker in ["TESTMARKER", "FUZZMARKER", "COMPILEONLYMARKER"]:
+      checkpoint(marker)
       check not binaryHolds("fx_default", marker)
+    # the selector `main:` installs for entries enabled by default
+    check binaryHolds("fx_default", "callAmongEntries")
+
+  test "a list that leaves the self-description entries out excludes them":
+    # `-d:entrypoint=main`: main alone, without the selector
+    let mainOnly = compileTimeBinary("main")
+    var r = run(mainOnly, "--entrypoint=tests")
+    check r.code == 0
+    check r.output == "MAINMARKER verbose=false selector=[tests]\n"
+    r = run(mainOnly, "--entrypoint=complete")
+    check r.output == "MAINMARKER verbose=false selector=[complete]\n"
+    check noteDocuments(mainOnly) == 1
+    check noteIds(mainOnly).len == 0
+    r = run(mainOnly, "--exec-protocol=complete-request/1", "zsh", "")
+    check r.code == 64
+    check "it answers no protocol" in r.errors
+    for (owner, marker) in describeMarkers:
+      checkpoint(owner & ": " & marker)
+      check not binaryHolds("fx_ct_main", marker)
+    for symbol in ["entryPrelude", "entryUsageError", "parseSelector"]:
+      checkpoint(symbol)
+      check not binaryHolds("fx_ct_main", symbol)
+    # a partial list holds the entries it names and no other
+    let partial = build("fx_main_complete", "-d:entrypoint=main,complete")
+    r = run(partial, "--entrypoint=list")
+    check r.code == 0
+    check entryNamesIn(r.output) == @["main", "complete"]
+    check noteIds(partial) == @["complete-request/1"]
+    r = run(partial, "--exec-protocol=complete-request/1", "zsh", "run",
+      "--ver")
+    check r.code == 0 and r.output == "--verbose\tTalk more\n"
+    for args in [@["--exec-protocol=help-json/1"],
+                 @["--entrypoint=config-schema"]]:
+      r = runWith(partial, args)
+      check r.code == 64
+      check r.output == ""
+    for (owner, marker) in describeMarkers:
+      checkpoint(owner & ": " & marker)
+      check binaryHolds("fx_main_complete", marker) == (owner == "complete")
+    # test-only builds hold the tests alone, as before
+    discard compileTimeBinary("tests")
+    check noteIds(binaryOf("fx_ct_tests")) == @["test/2"]
+    let testutils = build("fx_testutils", "-d:testutils_test_build")
+    # (a build nim-testutils' runner made keeps its blocks at module scope
+    # and answers no protocol; what matters here is that it answers none
+    # of the self-description entries')
+    for id in protocolsOf(describeEntries):
+      check id notin noteIds(testutils)
+    for name in ["fx_ct_tests", "fx_testutils"]:
+      for (owner, marker) in describeMarkers:
+        checkpoint(name & ": " & owner & ": " & marker)
+        check not binaryHolds(name, marker)
+      check binaryHolds(name, "TESTMARKER")
+      check not binaryHolds(name, "MAINMARKER")
+    r = run(testutils)
+    check r.code == 0
+    check "TESTMARKER block ran" in r.output
 
   test "the list names every entry of the binary, main first":
     let r = run(allBinary(), "--entrypoint=list")
@@ -290,9 +390,13 @@ suite "test_cs_m13_entry_selection":
     check binaryHolds("fx_all", "entryUsageError")
     check getFileSize(binaryOf("fx_runtime_off")) <
       getFileSize(binaryOf("fx_all"))
-    # without the selector, the other entries are not in the binary either
+    # without the selector, the other entries are not in the binary either,
+    # the self-description entries included: the define names main
     check not binaryHolds("fx_runtime_off", "FUZZMARKER")
     check not binaryHolds("fx_runtime_off", "TESTMARKER")
+    for (owner, marker) in describeMarkers:
+      checkpoint(owner & ": " & marker)
+      check not binaryHolds("fx_runtime_off", marker)
 
   test "the run-time selector is in no help screen":
     let exe = allBinary()

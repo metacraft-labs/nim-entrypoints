@@ -3,7 +3,9 @@
 A Nim library for alternative entry points into a program's main module. The
 program writes its entry in a `main:` block, libraries register more with
 `entryPoint "<name>":`, and a binary holds the entries its build names
-(`-d:entrypoint=<name>[,<name>...]`; `main` alone by default). Only a binary
+(`-d:entrypoint=<name>[,<name>...]`; by default `main` alone, plus the
+entries a library enables by default with `enableEntryByDefault`, which
+`describeProgram` does for its four). Only a binary
 with several entries has the run-time selector (`--entrypoint=<name>` as the
 first argument); a binary with one takes that entry's arguments bare. An
 entry may answer a machine protocol (`protocol = "test/2"`), invoked as
@@ -33,8 +35,11 @@ the note's writer, reader and protocol ids). clispec
 ## Layout
 
 - `src/entrypoints.nim`: the main module. The entry list
-  (`enabledEntries`, `multiEntry`, `onlyEntry`), the compile-time registry
-  (`registerEntry`, `addEntryNote`, `addEntryMark`, `expectEntryNote`,
+  (`enabledEntries`, `multiEntry`, `onlyEntry`: what the build names; the
+  entries libraries enable by default, `enableEntryByDefault`, which
+  `entryEnabled` reports and which `main:` adds, installing the selector
+  only then), the compile-time registry (`registerEntry`, `addEntryNote`,
+  `addEntryMark`, `expectEntryNote`,
   `setEntryProc`, `addMainProtocol`), `entryPoint`, `main:` (closes the
   registry, writes the program's one Executable Protocol Note through
   nim-exec-protocols' registry, which this module claims when imported,
@@ -64,7 +69,7 @@ the note's writer, reader and protocol ids). clispec
 - `src/entrypoints/describe.nim` and `src/entrypoints/clispec.nim`: the
   clispec-based modules (`describeProgram`, whose entries answer
   `complete-request/1`, `completion-script/1`, `help-json/1` and
-  `config-schema/1` (a JSON Schema, draft 2020-12);
+  `config-schema/1` (a JSON Schema, draft 2020-12), enabled by default;
   `cliProgramWithEntryPoint`).
   `entrypoints/clispec` must import clispec's modules one by one
   (`import clispec/[model, dsl, program]`), because a module named `clispec`
@@ -80,9 +85,11 @@ the note's writer, reader and protocol ids). clispec
 - `tests/test_cs_m13_entry_selection.nim` (fixture
   `tests/fixtures/selection/fixture.nim`): a clispec program built with
   every entry and for each entry alone, the list and the note, the
-  self-description protocols (the JSON Schema, the 64s), no code of
-  unselected entries (marker strings absent from binaries), the selector in
-  no help screen, negative controls.
+  self-description protocols (the JSON Schema, the 64s), the
+  self-description entries in a build with no define and absent from one
+  whose list leaves them out (`main` alone, a partial list, test-only
+  builds), no code of unselected entries (marker strings absent from
+  binaries), the selector in no help screen, negative controls.
 - `tests/test_cs_m13_testutils_compatible.nim` (fixtures in
   `tests/fixtures/testutils/`): real nim-testutils sources built with and
   without `compat` on the path and compared.
@@ -98,7 +105,8 @@ the note's writer, reader and protocol ids). clispec
   type-checked; unknown, empty and multi-line names and builds without the
   tests entry are refused.
 - `tests/test_cs_m14_r12_entry_choice.nim` (fixture
-  `tests/fixtures/choice/program.nim`): `main` alone by default, the entry
+  `tests/fixtures/choice/program.nim`): `main` alone by default (no
+  selector code when no library enables an entry by default), the entry
   list and its refusals (`select =` and `out =` included), the selector only
   with several entries, `--entrypoint=list`, the libFuzzer rule, and the
   note per entry set (after `strip`; absent when the section is removed or

@@ -5,9 +5,10 @@ program writes its ordinary entry in a `main:` block; libraries register
 further entries: running the program's tests, describing its command line
 (shell completion, help as JSON, its configuration keys), fuzz targets, and
 whatever else a project wants to run from the same binary or the same source.
-Which entries a binary holds is decided when it is compiled: by default only
-`main`, and a build that names more (`-d:entrypoint=main,tests`) gets a binary
-that chooses among them at run time, by the first argument. Entries that a
+Which entries a binary holds is decided when it is compiled: by default
+`main` (and the entries a library enables by default, such as
+`describeProgram`'s), and a build that names more (`-d:entrypoint=main,tests`)
+gets a binary that chooses among them at run time, by the first argument. Entries that a
 tool calls (the tests, shell completion, help as JSON) answer machine
 protocols, and every binary lists the protocols it answers in a short note
 embedded in its file, so a tool learns what a binary answers without running
@@ -107,6 +108,13 @@ main:
 - A library packages an entry as a template or macro that expands to
   `entryPoint`. `addEntryNote(entry, note)` lets many modules contribute lines
   to one entry's list (every test of every module, for the tests entry).
+  `static: enableEntryByDefault(name)`, before the entry is registered, puts
+  it in every build that names no entries, beside `main`
+  ([Choosing the entries of a binary](#choosing-the-entries-of-a-binary)).
+  The entry must be combinable and cannot be `tests`; a call after `main:`
+  or after the entry is registered stops the compile. Such a binary takes
+  the selector off the arguments once `main:` runs: `entryArgs()` called
+  earlier, by an imported module's top-level code, still includes it.
 
 Entries are registered in the order the compiler sees them, in a compile-time
 table that is not part of the binary. An `entryPoint` written after `main:` is
@@ -120,7 +128,14 @@ type-checked, so a library's other entries need not compile for this binary's
 target).
 
 - With no define the binary holds `main` alone: no run-time selector, no
-  `list` entry, no test code.
+  `list` entry, no test code. The one exception is an entry a library
+  enables by default (`enableEntryByDefault`, called before it registers the
+  entry), for an entry whose only purpose is to be in the program:
+  `describeProgram`'s four self-description entries ([Describing a program
+  with clispec](#describing-a-program-with-clispec)). A build with no define
+  holds those beside `main`, and so has the selector and the `list` entry.
+  Any build that names its entries holds exactly those, so
+  `-d:entrypoint=main` leaves them out.
 - `-d:entrypoint=<name>[,<name>...]` names the entries. `main` runs when no
   entry is selected if it is in the list; a list without `main` names one
   entry. `main:`'s body is skipped when `main` is not in the list.
@@ -578,10 +593,13 @@ main:
 ```
 
 `describeProgram` registers entries a package build, an installer or an
-editor can call on the binary it just built, with the same flags. Name them
-in the build, beside `main`:
-`-d:entrypoint=main,complete,completion,help-json,config-schema`. Each
-answers a protocol, which the binary's note lists:
+editor can call on the binary it just built, with the same flags, and
+enables them by default: a build with no define holds them beside `main`
+(with the run-time selector and the `list` entry), so shell completion works
+in the program however it was built. A build that names its entries holds
+exactly those: `-d:entrypoint=main` builds `main` alone, and
+`-d:entrypoint=main,complete` keeps the completion request and drops the
+other three. Each answers a protocol, which the binary's note lists:
 
 | Entry and protocol                                     | Prints                                                                                             |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
@@ -676,8 +694,8 @@ What each piece does:
   internal parameter ([Describing a program with
   clispec](#describing-a-program-with-clispec)).
 - `describeProgram(DyndepArgs)` registers the `complete`, `completion`,
-  `help-json` and `config-schema` entries, which a build that names them
-  compiles in. A package build that reads `complete-request/1` in the
+  `help-json` and `config-schema` entries, which a build compiles in unless
+  it names a list without them. A package build that reads `complete-request/1` in the
   program's note writes the program's shell completion files; each asks
   `--exec-protocol=complete-request/1` for candidates and is byte for byte
   what `--exec-protocol=completion-script/1 <shell>` prints.
@@ -685,10 +703,11 @@ What each piece does:
   the process's arguments; `DyndepArgs.load(entryArgs())` would drop a
   leading `--entrypoint=main` first.
 
-Built with `-d:entrypoint=main,complete,completion,help-json,config-schema`,
-the binary holds `main` and the four self-description entries,
-`--entrypoint=list` names those five, and its note lists their four
-protocols; built with no define, it holds `main` alone. The program has no
+Built with no define (or with
+`-d:entrypoint=main,complete,completion,help-json,config-schema`), the binary
+holds `main` and the four self-description entries, `--entrypoint=list` names
+those five, and its note lists their four protocols; built with
+`-d:entrypoint=main`, it holds `main` alone. The program has no
 tests entry; with `import entrypoints/tests` and its `testCase`s or `tests:`
 blocks ([Tests](#tests)) and `tests` in the build's list it would gain one,
 and its note would list `test/2`, which is how a build tool finds and runs a

@@ -4,8 +4,9 @@
 ## registers further entries with ``entryPoint``: running the program's tests,
 ## describing its command line, fuzzing a function, and so on. Which entries a
 ## binary holds is decided when it is compiled. By default a binary holds
-## ``main`` alone; ``-d:entrypoint=main,tests`` builds one that holds ``main``
-## and the tests, and chooses between them at run time.
+## ``main`` alone, with the entries a library enables by default;
+## ``-d:entrypoint=main,tests`` builds one that holds ``main`` and the tests,
+## and chooses between them at run time.
 ##
 ## .. code-block:: nim
 ##   import entrypoints
@@ -65,7 +66,12 @@
 ## its build names and nothing of the others.
 ##
 ## * With no define the binary holds ``main`` only: no run-time selector, no
-##   ``list`` entry, and no code of any other entry.
+##   ``list`` entry, and no code of any other entry, except the entries a
+##   library enables by default (``enableEntryByDefault``, which
+##   ``describeProgram`` calls for its four self-description entries). Such
+##   a binary holds them beside ``main``, with the selector and the list.
+##   A build that names its entries, in any of the ways below, holds exactly
+##   those: ``-d:entrypoint=main`` leaves them out.
 ## * ``-d:entrypoint=<name>[,<name>...]`` names the entries the binary holds.
 ##   ``main`` runs when no entry is selected if it is in the list; a list
 ##   without ``main`` names one entry. Every other entry's ``entryPoint``
@@ -208,13 +214,23 @@ const
     elif entryListGiven: parseEntryList(entrypointDefine)
     elif defined(testutils_test_build): @["tests"]
     else: @["main"]
-    ## The entries this binary holds, as the build named them; ``@["main"]``
-    ## when it named none.
+    ## The entries the build named; ``@["main"]`` when it named none. A
+    ## build that names none also holds the entries libraries enable by
+    ## default (``enableEntryByDefault``), which ``entryEnabled`` reports
+    ## and this constant does not: they are known only once the library's
+    ## statement has been compiled.
+  defaultEntryList = not entryListGiven and
+    entrypointRuntimeDefine.len == 0 and not defined(testutils_test_build)
+    # Whether the build names no entries (no ``-d:entrypoint``, no
+    # ``-d:entrypointRuntime=off``, not a build nim-testutils' runner made):
+    # the binary holds ``main`` and the entries libraries enable by default.
   multiEntry* = enabledEntries.len > 1
-    ## Whether the binary holds several entries, and so has the run-time
-    ## selector and the ``list`` entry.
+    ## Whether the build named several entries, so that the binary has the
+    ## run-time selector and the ``list`` entry. A build that names none
+    ## has them too when a library enables an entry by default
+    ## (``enableEntryByDefault``).
   onlyEntry* = (if enabledEntries.len == 1: enabledEntries[0] else: "")
-    ## The binary's one entry, or "" when it holds several.
+    ## The one entry the build named, or "" when it named several.
   testutilsTestBuild* = defined(testutils_test_build) and not entryListGiven
     ## A build nim-testutils' runner made (``-d:testutils_test_build``
     ## without ``-d:entrypoint``): its tests entry keeps nim-testutils'
@@ -231,9 +247,15 @@ const
   answerWriteExitCode* = exitSoftware
     ## 70, ``EX_SOFTWARE``: an answer file cannot be written.
 
+var defaultEntries {.compileTime.}: seq[string]
+  ## The entries libraries enabled by default (``enableEntryByDefault``),
+  ## in a build that names none; empty in every other build.
+
 proc entryEnabled*(name: string): bool {.compileTime.} =
-  ## Whether code for entry ``name`` belongs in this binary.
-  name in enabledEntries
+  ## Whether code for entry ``name`` belongs in this binary: the build
+  ## names it, or it names no entry and a library enabled ``name`` by
+  ## default.
+  name in enabledEntries or name in defaultEntries
 
 # ---------------------------------------------------------------------------
 # The compile-time registry.
@@ -338,13 +360,13 @@ proc registerEntry*(name, doc, args: string; protocol = "";
     if not isProtocolId(protocol):
       error("entrypoints: entry '" & name & "': '" & protocol & "' is not " &
         "a protocol id (<name>/<major>, such as test/2)")
-    if name in enabledEntries:
+    if entryEnabled(name):
       for e in entryRegistry:
-        if e.protocol == protocol and e.name in enabledEntries:
+        if e.protocol == protocol and entryEnabled(e.name):
           error("entrypoints: the entries '" & e.name & "' and '" & name &
             "' both answer the protocol " & protocol & "; a binary holds " &
             "at most one of them")
-  if name in enabledEntries:
+  if entryEnabled(name):
     # Declared before `main:` adds ids or writes the note, as the registry
     # asks, so a combination it refuses is reported as one.
     addProgramEntry(name, (if by.len > 0: by else: entryPointBy(name)),
@@ -352,6 +374,40 @@ proc registerEntry*(name, doc, args: string; protocol = "";
   entryRegistry.add(EntryDef(name: name, doc: doc, args: args,
     protocol: protocol))
   entryRegistry.high
+
+proc enableEntryByDefault*(name: string) {.compileTime.} =
+  ## Makes the entry ``name`` part of every binary whose build names no
+  ## entries, beside ``main``: such a build holds ``main``, the run-time
+  ## selector, the ``list`` entry and ``name``. A build that names its
+  ## entries (``-d:entrypoint=...``, ``-d:entrypointRuntime=off``, or
+  ## ``-d:testutils_test_build``) holds exactly those, so
+  ## ``-d:entrypoint=main`` leaves ``name`` out. A library calls it in a
+  ## ``static:`` block before it registers the entry, for an entry whose
+  ## only purpose is to be in the program (``describeProgram`` does for its
+  ## four). The entry must be combinable, since it shares the binary with
+  ## ``main``, and cannot be ``tests``, which is in a binary only when its
+  ## build names it. Calling it after ``main:`` or after the entry was
+  ## registered stops the compile.
+  if registryClosed:
+    error("entrypoints: enableEntryByDefault('" & name & "') after " &
+      "`main:`: the binary's entries are fixed when `main:` closes the " &
+      "registry, so the statement that enables the entry (such as " &
+      "describeProgram) goes above `main:`")
+  if not validEntryName(name) or name in ["main", "list"]:
+    error("entrypoints: enableEntryByDefault: '" & name & "' is not the " &
+      "name of an entry a library registers")
+  if name == "tests":
+    # A test entry is in the binaries whose build asks for the tests;
+    # `entrypoints/tests` and the nim-testutils compatibility modules
+    # decide how to read the arguments from the list the build names.
+    error("entrypoints: enableEntryByDefault: the tests entry is in a " &
+      "binary when its build names it (-d:entrypoint=main,tests or " &
+      "-d:entrypoint=tests), never by default")
+  if registryIndex(name) >= 0:
+    error("entrypoints: enableEntryByDefault('" & name & "') after the " &
+      "entry was registered; call it before")
+  if defaultEntryList and name notin defaultEntries:
+    defaultEntries.add(name)
 
 proc addMainProtocol*(id: string) {.compileTime.} =
   ## Declares that the program's ``main`` answers the protocol ``id``
@@ -547,6 +603,35 @@ type EntryCall* = object
     ## argument, except that an id ``main`` answers itself leaves every
     ## argument to ``main``.
 
+template callBySelector(argv: seq[string]) {.dirty.} =
+  # The call of a binary with several entries: the one the selector names,
+  # else `main`. Dirty, so that its expansion in `entryCall` is the code
+  # written out there, with the same local names.
+  let s = parseSelector(argv)
+  result.name = if s.taken > 0: s.name else: "main"
+  result.args = if s.taken < argv.len: argv[s.taken .. ^1] else: @[]
+
+when defaultEntryList:
+  var defaultEntriesCall: proc (argv: seq[string]): EntryCall {.nimcall.}
+    # In a build that names no entries: nil while the binary holds `main`
+    # alone, the selector once `main:` found that libraries enabled
+    # entries by default (`useEntrySelector`). Only such a build declares
+    # it, and a binary holds the selector's code only when `main:` installs
+    # it.
+
+  proc callAmongEntries(argv: seq[string]): EntryCall =
+    callBySelector(argv)
+
+  proc useEntrySelector() =
+    # Gives a build that names no entries the run-time selector, because
+    # libraries enabled entries by default. `main:`'s dispatcher makes the
+    # call before it reads the arguments; code that runs earlier (an
+    # imported module's top-level statements) sees no selector.
+    defaultEntriesCall = callAmongEntries
+else:
+  proc useEntrySelector() = discard
+    # `main:` names it in every build and calls it in none of these.
+
 proc entryCall*(): EntryCall =
   ## Reads the process's arguments: which entry runs, under which protocol,
   ## and the entry's own arguments.
@@ -566,11 +651,14 @@ proc entryCall*(): EntryCall =
       result.args = argv[1 .. ^1]
     return
   when onlyEntry.len > 0:
+    when defaultEntryList:
+      # `main`, unless a library enabled an entry by default, which `main:`
+      # learns and says by installing the selector.
+      if not defaultEntriesCall.isNil:
+        return defaultEntriesCall(argv)
     result = EntryCall(name: onlyEntry, args: argv)
   else:
-    let s = parseSelector(argv)
-    result.name = if s.taken > 0: s.name else: "main"
-    result.args = if s.taken < argv.len: argv[s.taken .. ^1] else: @[]
+    callBySelector(argv)
 
 proc entryArgs*(): seq[string] =
   ## The arguments of the running entry: the process's arguments without
@@ -765,6 +853,10 @@ macro main*(rest: varargs[untyped]): untyped =
     if n != "main" and registryIndex(n) < 0:
       error("entrypoints: -d:entrypoint names '" & n & "': no such entry; " &
         "the registered entries are: " & registeredNames())
+  for n in defaultEntries:
+    if registryIndex(n) < 0:
+      error("entrypoints: '" & n & "' was enabled by default " &
+        "(enableEntryByDefault) but no entry of that name was registered")
   let noteAt = if rest.len > 0: rest[^1] else: newEmptyNode()
   if "main" in enabledEntries:
     # `main` is registered here, so it is declared here: combinable, and
@@ -774,12 +866,14 @@ macro main*(rest: varargs[untyped]): untyped =
     addProgramEntry("main", mainEntryBy, true, noteAt)
   let mainDef = EntryDef(name: "main", doc: o.doc)
 
-  # The binary's entries, `main` first, then in registration order.
+  # The binary's entries, `main` first, then in registration order: those
+  # the build named, and in a build that names none, those libraries
+  # enabled by default.
   var held: seq[EntryDef]
   if "main" in enabledEntries:
     held.add(mainDef)
   for e in entryRegistry:
-    if e.name in enabledEntries:
+    if entryEnabled(e.name):
       held.add(e)
   var heldNames: seq[string]
   for e in held:
@@ -815,7 +909,13 @@ macro main*(rest: varargs[untyped]): untyped =
   # `programNote` returns nothing and that note stands; listing other ids,
   # the compile stops and says to import this module before that library's
   # statement (nim-exec-protocols' registry).
+  let several = held.len > 1
+    # `multiEntry`, or a build that names no entries and holds some that
+    # libraries enabled by default.
   var dispatch = newStmtList(programNote("nim-entrypoints", ids, noteAt))
+  if several and not multiEntry:
+    # `entryCall` reads the selector only once it is installed.
+    dispatch.add newCall(bindSym"useEntrySelector")
   if ids.len > 0:
     var idList = nnkBracket.newTree()
     var targetList = nnkBracket.newTree()
@@ -824,11 +924,11 @@ macro main*(rest: varargs[untyped]): untyped =
       targetList.add newLit(targets[i])
     dispatch.add newCall(bindSym"setProtocolTable", idList, targetList)
   dispatch.add newCall(bindSym"refuseUnansweredProtocol")
-  if multiEntry:
+  if several:
     dispatch.add newCall(bindSym"entryPrelude",
       newLit(listText(held, defaultName, mainIds)),
       newLit(heldNames.join(", ")))
-  if multiEntry:
+  if several:
     var branches = nnkCaseStmt.newTree(newCall(bindSym"selectedEntry"))
     branches.add nnkOfBranch.newTree(newLit("main"), mainCall)
     for e in held:
@@ -838,7 +938,7 @@ macro main*(rest: varargs[untyped]): untyped =
     branches.add nnkElse.newTree(newCall(bindSym"entryUsageError",
       newCall(bindSym"selectedEntry"), newLit(heldNames.join(", "))))
     dispatch.add branches
-  elif onlyEntry == "main":
+  elif held.len == 1 and held[0].name == "main":
     dispatch.add mainCall
   else:
     # `held[0]`, not a lookup by `onlyEntry`: a compile-time procedure
