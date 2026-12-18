@@ -2622,11 +2622,11 @@
     "nim-cli-spec": {
       "flake": false,
       "locked": {
-        "lastModified": 1796848612,
-        "narHash": "sha256-L6rUKEpYGfWDrmyLgUNrxMrVJd6LLo91mxe/w9W1IbA=",
+        "lastModified": 1797104947,
+        "narHash": "sha256-Cv2rB5pLLmZz8TgOZ1Psslk1KDd1Nr64n5ZUy1/OUWc=",
         "owner": "metacraft-labs",
         "repo": "nim-cli-spec",
-        "rev": "f84589d39e613ad168cd466cf2638ff01b9da733",
+        "rev": "5817bafe7289d7da947120ad818ba78c74cd2ca6",
         "type": "github"
       },
       "original": {
