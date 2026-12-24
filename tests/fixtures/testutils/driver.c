@@ -1,5 +1,5 @@
 /* A stand-in for libFuzzer's main: starts the runtime through
-   LLVMFuzzerInitialize and feeds one input to LLVMFuzzerTestOneInput. */
+  LLVMFuzzerInitialize and feeds one input to LLVMFuzzerTestOneInput. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
