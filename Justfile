@@ -92,13 +92,25 @@ lint:
       exit 1
     fi
     clispec="--path:${ENTRYPOINTS_CLISPEC_PATH}"
+    # compat/testutils/moduletests.nim imports unittest2, which is not on the
+    # path otherwise: the packages of the nim-testutils compatibility layer are
+    # `ENTRYPOINTS_NIM_PATHS` (colon-separated, set by the dev shell).
+    if [[ -z "${ENTRYPOINTS_NIM_PATHS:-}" ]]; then
+      echo "lint: ENTRYPOINTS_NIM_PATHS is not set; compat/testutils cannot" \
+        "be checked without unittest2. Run inside the dev shell (nix develop)," \
+        "which sets it" >&2
+      exit 1
+    fi
+    compat=""
+    IFS=: read -r -a compat_dirs <<< "${ENTRYPOINTS_NIM_PATHS}"
+    for d in "${compat_dirs[@]}"; do compat="${compat} --path:${d}"; done
     library="src/entrypoints.nim src/entrypoints/tests.nim src/entrypoints/fuzz.nim src/entrypoints/clispec.nim src/entrypoints/describe.nim compat/testutils/moduletests.nim compat/testutils/fuzzing.nim"
     n=0
     for m in $library; do
       n=$((n + 1))
       echo "lint: nim check ${m}" | tee -a test-logs/lint.log
       nim check {{nim-flags}} --nimcache:{{nimcache}}/src/lint${n}_check {{src-paths}} \
-        ${clispec} "${m}" 2>&1 | tee -a test-logs/lint.log
+        ${clispec} ${compat} "${m}" 2>&1 | tee -a test-logs/lint.log
     done
     for t in {{tests}}; do
       nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/${t}_check {{src-paths}} \
@@ -129,7 +141,7 @@ lint:
           echo "lint: ${compiler} check --os:${os} ${m}" | tee -a test-logs/lint.log
           "${compiler}" check {{nim-flags}} --os:${os} \
             --nimcache:{{nimcache}}/src/cross${n}_${os}_check {{src-paths}} \
-            ${clispec} "${m}" 2>&1 | tee -a test-logs/lint.log
+            ${clispec} ${compat} "${m}" 2>&1 | tee -a test-logs/lint.log
         done
       done
     done
