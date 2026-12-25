@@ -20,13 +20,13 @@ on:
 permissions:
   contents: read
 
-# Forks: on a pull request from a fork no job runs (every job carries the same-repository guard),
-# so fork code never reaches the self-hosted runners, and the S3 log mirror, the one step that reads
-# secrets, runs only on push or on a pull request from this repository, and never on the Linux arm64
-# leg, which runs on a GitHub-hosted runner that gets no key. On push the pull_request
-# object is empty; the guard's first clause (`github.event_name != 'pull_request'`) keeps push and
-# workflow_dispatch runs going. Actions are pinned by full commit sha (tag in the trailing comment);
-# setup-dev-env 021577a7 declares every input passed here (env-flavor).
+# Forks: on a pull request from a fork no job runs (every job carries the same-repository guard), so
+# fork code never reaches the self-hosted runners. No job names a secret: a public repository's jobs
+# run on GitHub-hosted runners, which are given every secret their job names, so the logs are kept
+# only as the workflow's own artifacts. On push the pull_request object is empty; the guard's first
+# clause (`github.event_name != 'pull_request'`) keeps push and workflow_dispatch runs going.
+# Actions are pinned by full commit sha (tag in the trailing comment); setup-dev-env 021577a7
+# declares every input passed here (env-flavor).
 
 # Cancel superseded PR runs only; every other event gets a group of its own.
 concurrency:
@@ -85,18 +85,6 @@ jobs:
           name: lint-logs
           path: lint.log
           retention-days: 1
-      - name: Mirror logs to S3 (non-blocking)
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        continue-on-error: true
-        uses: metacraft-labs/metacraft-github-actions/mirror-artifacts-s3@9456226e58b7db8538c96936136fe73a1a12974d
-        with:
-          path: lint.log
-          prefix: lint-logs/${{ github.run_id }}
-          endpoint: ${{ vars.MCL_S3_ARTIFACTS_ENDPOINT }}
-          bucket: ${{ vars.MCL_S3_ARTIFACTS_BUCKET }}
-          region: ${{ vars.MCL_S3_ARTIFACTS_REGION }}
-          access-key-id: ${{ secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
 
   test:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -137,18 +125,6 @@ jobs:
           name: test-logs-${{ matrix.slug }}
           path: test.log
           retention-days: 1
-      - name: Mirror logs to S3 (non-blocking)
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.slug != 'linux-arm64' }}
-        continue-on-error: true
-        uses: metacraft-labs/metacraft-github-actions/mirror-artifacts-s3@9456226e58b7db8538c96936136fe73a1a12974d
-        with:
-          path: test.log
-          prefix: test-logs-${{ matrix.slug }}/${{ github.run_id }}
-          endpoint: ${{ vars.MCL_S3_ARTIFACTS_ENDPOINT }}
-          bucket: ${{ vars.MCL_S3_ARTIFACTS_BUCKET }}
-          region: ${{ vars.MCL_S3_ARTIFACTS_REGION }}
-          access-key-id: ${{ secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
 
   nix-build:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -189,15 +165,3 @@ jobs:
           name: nix-build-logs-${{ matrix.slug }}
           path: nix-build.log
           retention-days: 1
-      - name: Mirror logs to S3 (non-blocking)
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.slug != 'linux-arm64' }}
-        continue-on-error: true
-        uses: metacraft-labs/metacraft-github-actions/mirror-artifacts-s3@9456226e58b7db8538c96936136fe73a1a12974d
-        with:
-          path: nix-build.log
-          prefix: nix-build-logs-${{ matrix.slug }}/${{ github.run_id }}
-          endpoint: ${{ vars.MCL_S3_ARTIFACTS_ENDPOINT }}
-          bucket: ${{ vars.MCL_S3_ARTIFACTS_BUCKET }}
-          region: ${{ vars.MCL_S3_ARTIFACTS_REGION }}
-          access-key-id: ${{ secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
