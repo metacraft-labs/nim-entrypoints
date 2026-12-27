@@ -53,13 +53,16 @@
 ##   no file and changes nothing else.
 ## * The note, read with nim-exec-protocols' reader: no id in a binary that
 ##   holds `main` alone or an entry that answers none, `test/2` where the
-##   tests entry is; `readelf -n` shows it as an `EXECPROTO` note in
-##   `.note.exec-protocols`; it survives `strip`. Negative controls: with the
-##   section removed (`objcopy --remove-section`), and in a Nim program that
-##   does not use nim-entrypoints, there is none.
+##   tests entry is; it survives `strip`. The platform's own tool shows it:
+##   `readelf -n` as an `EXECPROTO` note in `.note.exec-protocols` of an ELF
+##   binary, `otool` as the section `__TEXT,__xproto` of a Mach-O one.
+##   Negative controls: with the section removed (`objcopy
+##   --remove-section`; on macOS LLVM's `objcopy`, which the dev shell has),
+##   and in a Nim program that does not use nim-entrypoints, there is none.
+##   Each platform checks its own form only, and the test prints which.
 ##
-## Nothing is mocked: the compiler and the binutils (`readelf`, `strip`,
-## `objcopy`) are real; the test fails when one is missing.
+## Nothing is mocked: the compiler, `strip`, `objcopy` and `readelf` (on
+## macOS `otool`) are real; the test fails when one is missing.
 
 import std/[os, sets, strutils, unittest]
 
@@ -69,6 +72,14 @@ const
   fixture = testsDir / "fixtures" / "choice" / "program.nim"
   markers = ["CHOICEMARKER test", "CHOICEMARKER fuzz", "CHOICEMARKER tool",
     "CHOICEMARKER solo", "CHOICEMARKER main"]
+
+  elfForm = "ELF form, the section .note.exec-protocols"
+  machoForm = "Mach-O form, the section __TEXT,__xproto"
+  noteSection = when defined(macosx): "__TEXT,__xproto"
+                else: ".note.exec-protocols"
+    ## The note's section, as `objcopy` names it.
+  noteForm = when defined(macosx): machoForm else: elfForm
+  otherNoteForm = when defined(macosx): elfForm else: machoForm
 
 var built: HashSet[string]
 
@@ -108,7 +119,9 @@ proc held(name: string): seq[string] =
       result.add(m)
 
 proc tool(name: string): string =
-  result = findExe(name)
+  # Not the symlink's target: LLVM's tools are one binary that acts by the
+  # name it is called by, so `otool` resolved would run as `objdump`.
+  result = findExe(name, followSymlinks = false)
   require result.len > 0
 
 proc writeSource(name, text: string): string =
@@ -422,11 +435,19 @@ main:
       check noteDocuments(exe) == 1
       check noteFoundInSection(exe)
       check noteIds(exe) == ids
-    # readelf sees an ELF note owned by EXECPROTO in its own section
-    let notes = runProgram(tool("readelf"), ["-n", binaryOf("ch_tests")])
-    check notes.code == 0
-    check ".note.exec-protocols" in notes.output
-    check "EXECPROTO" in notes.output
+    echo "  (checked here: the note's ", noteForm, "; not covered: its ",
+      otherNoteForm, ")"
+    when defined(macosx):
+      # otool sees the note's section
+      let commands = runProgram(tool("otool"), ["-l", binaryOf("ch_tests")])
+      check commands.code == 0
+      check "sectname __xproto\n   segname __TEXT\n" in commands.output
+    else:
+      # readelf sees an ELF note owned by EXECPROTO in its own section
+      let notes = runProgram(tool("readelf"), ["-n", binaryOf("ch_tests")])
+      check notes.code == 0
+      check ".note.exec-protocols" in notes.output
+      check "EXECPROTO" in notes.output
 
   test "the note survives strip":
     let src = build("ch_tests", "-d:entrypoint=tests")
@@ -457,7 +478,7 @@ main:
     discard build("ch_tests", "-d:entrypoint=tests")
     let removed = scratchRoot / "ch_tests" / "removed"
     let r = runProgram(tool("objcopy"), ["--remove-section",
-      ".note.exec-protocols", binaryOf("ch_tests"), removed])
+      noteSection, binaryOf("ch_tests"), removed])
     check r.code == 0
     check noteDocuments(removed) == 0
     check noteIds(removed).len == 0
