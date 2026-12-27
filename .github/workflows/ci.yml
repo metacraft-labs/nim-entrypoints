@@ -1,0 +1,167 @@
+name: CI
+
+# Three jobs, each a local command: `lint` (`just lint`), `test`
+# (`just test`) and `nix-build` (`nix build .#default`). `just build`
+# compiles what `test` runs, so it has no job of its own. macOS runs
+# `test` only: one macOS job per run.
+# They run on the mainline `dev` and on pull requests into it; no workflow
+# runs on `agents`, whose gate is the local checks.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+
+# Every input this repository builds from is public (all flake inputs, and it declares no siblings), so no
+# GitHub App token is minted and setup-dev-env gets none: from 2027-02-01 setup-dev-env refuses a token passed
+# without `repositories:`. Nix fetches the public, locked inputs without a credential.
+permissions:
+  contents: read
+
+# Forks: on a pull request from a fork no job runs (every job carries the same-repository guard), so
+# fork code never reaches the self-hosted runners. No job names a secret: a public repository's jobs
+# run on GitHub-hosted runners, which are given every secret their job names, so the logs are kept
+# only as the workflow's own artifacts. On push the pull_request object is empty; the guard's first
+# clause (`github.event_name != 'pull_request'`) keeps push and workflow_dispatch runs going.
+# Actions are pinned by full commit sha (tag in the trailing comment); setup-dev-env 34504b1d
+# declares every input passed here (env-flavor).
+
+# Cancel superseded PR runs only; every other event gets a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  choose-macos:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: macos-26
+      fallback: '["self-hosted","macos","arm64"]'
+
+  choose-linux:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04
+      fallback: '["self-hosted","linux","x64"]'
+
+  choose-linux-arm64:
+    # GitHub's hosted ARM runner for this public repository. Jobs sent to the
+    # self-hosted `[self-hosted, linux, arm64]` pool in December 2026 found no
+    # runner and waited until they were cancelled. Those labels stay the fallback.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
+  lint:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: choose-linux
+    name: Lint
+    runs-on: ${{ fromJSON(needs.choose-linux.outputs.runs_on) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Dev Environment
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
+        with:
+          env-flavor: nix
+
+      - name: Run lint
+        # `shell: bash` runs `bash -eo pipefail`, so a failing command is not
+        # hidden behind `tee`'s exit status.
+        shell: bash
+        run: dev-exec just lint 2>&1 | tee lint.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lint-logs
+          path: lint.log
+          retention-days: 1
+
+  test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [choose-linux, choose-macos, choose-linux-arm64]
+    name: Test
+    runs-on: ${{ matrix.slug == 'macos-arm64' && fromJSON(needs.choose-macos.outputs.runs_on) || matrix.slug == 'linux-x64' && fromJSON(needs.choose-linux.outputs.runs_on) || matrix.slug == 'linux-arm64' && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `slug` names the artifact; `runs-on` carries the capability labels.
+        # The Nix legs only: Windows has no Nix dev shell for this repository.
+        include:
+          - slug: linux-x64
+            runs-on: [self-hosted, linux, x64]
+          - slug: linux-arm64
+            runs-on: [self-hosted, linux, arm64]
+          - slug: macos-arm64
+            runs-on: [self-hosted, macos, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Dev Environment
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
+        with:
+          env-flavor: nix
+
+      - name: Run test
+        # `shell: bash` runs `bash -eo pipefail`, so a failing command is not
+        # hidden behind `tee`'s exit status.
+        shell: bash
+        run: dev-exec just test 2>&1 | tee test.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-logs-${{ matrix.slug }}
+          path: test.log
+          retention-days: 1
+
+  nix-build:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [choose-linux, choose-linux-arm64]
+    name: Nix build
+    runs-on: ${{ matrix.slug == 'linux-x64' && fromJSON(needs.choose-linux.outputs.runs_on) || matrix.slug == 'linux-arm64' && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `slug` names the artifact; `runs-on` carries the capability labels.
+        # Linux only. The self-hosted macOS class runs one job at a time for
+        # the whole organisation, so macOS gets one job here: `test`, which
+        # builds the same sources in the same dev shell.
+        include:
+          - slug: linux-x64
+            runs-on: [self-hosted, linux, x64]
+          - slug: linux-arm64
+            runs-on: [self-hosted, linux, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Dev Environment
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
+        with:
+          env-flavor: nix
+
+      - name: Run nix-build
+        # `shell: bash` runs `bash -eo pipefail`, so a failing command is not
+        # hidden behind `tee`'s exit status.
+        shell: bash
+        run: nix build .#default --print-build-logs 2>&1 | tee nix-build.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-build-logs-${{ matrix.slug }}
+          path: nix-build.log
+          retention-days: 1
